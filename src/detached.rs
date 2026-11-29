@@ -134,12 +134,17 @@ fn launch_command(run: &Run, dir: &str, command: &str) -> String {
 /// a number taken over by another process after this one ended does not count.
 /// Where `ps` cannot say, `kill -0` alone answers. The code is looked for once
 /// more after the process: a run that ends between the two looks has one.
+///
+/// `absent` is a run with no log at all: the launch creates the log before it
+/// starts anything, so the command never started - what a launch the network
+/// cut short can leave.
 fn poll_command(run: &Run, offset: u64) -> String {
     let script = format!(
         "f={base}; p=$(cat \"$f.pid\" 2>/dev/null); \
          if [ -f \"$f.code\" ]; then echo \"exit=$(cat \"$f.code\")\"; \
          elif [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null && {{ a=$(ps -p \"$p\" -o args= 2>/dev/null) || a={id}; case \"$a\" in *{id}*) true;; *) false;; esac; }}; then echo running; \
          elif [ -f \"$f.code\" ]; then echo \"exit=$(cat \"$f.code\")\"; \
+         elif [ ! -f \"$f.log\" ]; then echo absent; \
          else echo gone; fi; \
          tail -c +{from} \"$f.log\" 2>/dev/null; exit 0",
         base = run.base(),
@@ -162,6 +167,8 @@ enum State {
     Exited(i32),
     /// No exit code, and no process to write one.
     Gone,
+    /// Not even a log: the command never started.
+    Absent,
 }
 
 /// What a poll said.
@@ -179,6 +186,7 @@ fn read_poll(reply: &[u8]) -> Result<Polled> {
     let state = match head.trim() {
         "running" => State::Running,
         "gone" => State::Gone,
+        "absent" => State::Absent,
         status => match status.strip_prefix("exit=").and_then(|code| code.trim().parse().ok()) {
             Some(code) => State::Exited(code),
             None => bail!("the server answered '{status}' about a run it should know"),
@@ -223,7 +231,27 @@ pub fn run<R: Remote>(
         return Ok(String::from_utf8_lossy(&stdout).into_owned());
     }
     let run = Run::new();
-    let launched = remote.exec_bytes(&launch_command(&run, dir, command))?;
+    let launched = match remote.exec_bytes(&launch_command(&run, dir, command)) {
+        Ok(launched) => launched,
+        // The connection went while the launch ran: the command may well have
+        // started - the launch's own answer is what got lost. The server
+        // says which, and a run that started is followed like any other;
+        // starting it a second time would run a restart twice.
+        Err(lost) => {
+            progress("the connection dropped as the command started - dialling again");
+            *remote = redial(&mut reconnect).map_err(|_| {
+                anyhow::anyhow!(
+                    "the connection dropped while `{command}` was being started ({lost:#}), and it could not be opened again.\n\
+                     Whether it started is not known; if it did, it keeps running, and its output is in {}",
+                    run.log()
+                )
+            })?;
+            match read_poll(&remote.exec_bytes(&poll_command(&run, 0))?)?.state {
+                State::Absent => bail!("`{command}` did not start on the server: the connection dropped before it did ({lost:#})"),
+                _ => b"launched\n".to_vec(),
+            }
+        }
+    };
     if !String::from_utf8_lossy(&launched).contains("launched") {
         bail!("`{command}` did not start on the server: {}", String::from_utf8_lossy(&launched).trim());
     }
@@ -263,7 +291,7 @@ pub fn run<R: Remote>(
                 return Ok(text);
             }
             // Its files stay: the log is all there is to say what happened.
-            State::Gone => bail!(
+            State::Gone | State::Absent => bail!(
                 "`{command}` ended on the server without an exit code - it was killed, or could not write its code; \
                  what it printed is in {}",
                 run.log()
@@ -333,7 +361,92 @@ mod tests {
                 output: b"half a line".to_vec()
             }
         );
+        assert_eq!(read_poll(b"absent\n").unwrap().state, State::Absent);
         assert!(read_poll(b"who knows\n").is_err(), "a reply nobody wrote must not read as running forever");
+    }
+
+    /// A server as one connection sees it: the launch is cut off before its
+    /// answer arrives, and the polls say what they are scripted to.
+    struct Cut {
+        launch_cut: bool,
+        polls: std::cell::RefCell<std::collections::VecDeque<&'static [u8]>>,
+        asked: std::rc::Rc<Cell<u32>>,
+    }
+
+    impl Remote for Cut {
+        fn exec_bytes(&self, command: &str) -> Result<Vec<u8>> {
+            if command.contains("echo launched") {
+                if self.launch_cut {
+                    bail!("connection reset by peer");
+                }
+                return Ok(b"launched\n".to_vec());
+            }
+            if command.contains("tail -c") {
+                self.asked.set(self.asked.get() + 1);
+                return Ok(self.polls.borrow_mut().pop_front().unwrap_or(b"exit=0\n").to_vec());
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    fn after_the_cut(polls: &[&'static [u8]], asked: &std::rc::Rc<Cell<u32>>) -> Cut {
+        Cut {
+            launch_cut: false,
+            polls: std::cell::RefCell::new(polls.iter().copied().collect()),
+            asked: asked.clone(),
+        }
+    }
+
+    /// The launch's answer lost to a dropped connection: the run had started,
+    /// and is followed over a new connection to its end - not reported as a
+    /// failure while the restart goes on, and not started a second time.
+    #[test]
+    fn a_launch_cut_off_is_asked_after_and_followed() {
+        let asked = std::rc::Rc::new(Cell::new(0));
+        let mut remote = Cut {
+            launch_cut: true,
+            polls: Default::default(),
+            asked: asked.clone(),
+        };
+        let mut dialled = 0;
+        let output = run(
+            &mut remote,
+            Dialect::Posix,
+            "/srv/app",
+            "systemctl restart app",
+            || {
+                dialled += 1;
+                Ok(after_the_cut(&[b"running\n", b"running\nrestarting\n", b"exit=0\ndone\n"], &asked))
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(dialled, 1);
+        assert_eq!(output, "restarting\ndone\n");
+        assert!(!remote.launch_cut, "the new connection is left for what comes next");
+
+        // The server has no trace of the run: it never started.
+        let asked = std::rc::Rc::new(Cell::new(0));
+        let mut remote = Cut {
+            launch_cut: true,
+            polls: Default::default(),
+            asked: asked.clone(),
+        };
+        let err = run(
+            &mut remote,
+            Dialect::Posix,
+            "/srv/app",
+            "systemctl restart app",
+            || Ok(after_the_cut(&[b"absent\n"], &asked)),
+            |_| {},
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("did not start on the server") && err.contains("connection dropped before it did"),
+            "{err}"
+        );
+        assert_eq!(asked.get(), 1, "one look, and no wait for a run that is not there");
     }
 
     /// A server that answers like a run whose process went without a code:
