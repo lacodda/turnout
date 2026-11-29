@@ -468,6 +468,8 @@ pub enum Command {
         #[command(flatten)]
         format: Format,
     },
+    /// Serve what turnout knows to an assistant over MCP, read-only - add it to the assistant as `turnout mcp`
+    Mcp,
     /// Update turnout itself to the latest release
     SelfUpdate {
         /// Skip the confirmation prompt

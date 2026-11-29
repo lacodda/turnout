@@ -20,6 +20,7 @@ mod journal;
 mod keysetup;
 mod known_hosts;
 mod manifest;
+mod mcp;
 mod migrate;
 mod model;
 mod notify;
@@ -77,6 +78,7 @@ fn main() {
             }
             | cli::Command::Watch { log: Some(_), .. }
             | cli::Command::Status { short: true, .. }
+            | cli::Command::Mcp
     );
     let result = match cli.command {
         cli::Command::Setup { assume_yes } => commands::setup::run(assume_yes),
@@ -250,6 +252,7 @@ fn main() {
         cli::Command::Export { output, with_secrets } => commands::transfer::export(output, with_secrets),
         cli::Command::Import { file, force } => commands::transfer::import(file, force),
         cli::Command::Report { copy, format } => commands::report::run(copy, format),
+        cli::Command::Mcp => mcp::serve(),
         cli::Command::SelfUpdate { assume_yes, force } => commands::self_update::run(assume_yes, force),
         cli::Command::CheckUpdate => update::check_now(),
     };

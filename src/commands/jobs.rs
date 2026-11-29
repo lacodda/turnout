@@ -653,19 +653,41 @@ pub fn logs(name: Option<String>, command: Option<String>, follow: bool, lines: 
     }
 }
 
-/// `turnout logs --failed`: the output of the last failure.
-///
-/// Of the jobs a name selects, the one whose failure is the latest - that is
-/// the one somebody who just saw a failure means.
-fn failed_log(what: &str, entries: &[Entry], lines: Option<usize>) -> Result<()> {
+/// The last `count` lines of the log `turnout logs NAME COMMAND -n COUNT`
+/// prints - or, with `failed`, of the last failure's.
+pub fn log_lines(name: Option<String>, command: Option<String>, count: usize, failed: bool) -> Result<Vec<String>> {
+    let (what, entries) = select(name, command)?;
+    let log = if failed {
+        latest_failure(&what, &entries)?
+    } else {
+        let Some(entry) = entries.into_iter().max_by_key(|entry| (entry.is_running(), entry.started)) else {
+            bail!("{what} has not run yet - see `turnout ps`");
+        };
+        entry
+            .log
+            .clone()
+            .with_context(|| format!("{} writes to the terminal it runs in and keeps no log", entry.title()))?
+    };
+    tail(&log, count)
+}
+
+/// Of the jobs a name selects, the log of the one whose failure is the
+/// latest - that is the one somebody who just saw a failure means.
+fn latest_failure(what: &str, entries: &[Entry]) -> Result<std::path::PathBuf> {
     let latest = entries
         .iter()
         .filter_map(|entry| entry.log.as_deref().map(registry::failed_log))
         .filter_map(|kept| std::fs::metadata(&kept).and_then(|meta| meta.modified()).ok().map(|at| (at, kept)))
         .max_by_key(|(at, _)| *at);
-    let Some((_, kept)) = latest else {
-        bail!("{what} has no failure on record - a failed run keeps its log in failed/ beside the others");
-    };
+    match latest {
+        Some((_, kept)) => Ok(kept),
+        None => bail!("{what} has no failure on record - a failed run keeps its log in failed/ beside the others"),
+    }
+}
+
+/// `turnout logs --failed`: the output of the last failure.
+fn failed_log(what: &str, entries: &[Entry], lines: Option<usize>) -> Result<()> {
+    let kept = latest_failure(what, entries)?;
     let mut stdout = std::io::stdout().lock();
     match lines {
         Some(count) => {

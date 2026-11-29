@@ -6468,6 +6468,82 @@ fn a_har_needs_a_running_gateway() {
         .stderr(predicate::str::contains("cannot be used with"));
 }
 
+/// `turnout mcp` speaks JSON-RPC on its standard streams: it names itself,
+/// lists tools that only read, and answers a call with the view the matching
+/// command prints - and nothing but protocol reaches stdout.
+#[test]
+fn mcp_serves_the_views_to_an_assistant() {
+    use std::io::Write;
+    let (dir, project) = workspace();
+    turnout(dir.path()).args(["app", "add", "myapp", "--path"]).arg(&project).assert().success();
+    turnout(dir.path())
+        .args(["server", "add", "staging", "--url", "https://staging.example.com"])
+        .assert()
+        .success();
+    turnout(dir.path()).args(["use", "myapp", "staging", "--no-check"]).assert().success();
+
+    let mut child = turnout_process(dir.path())
+        .arg("mcp")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let call = |id: u64, name: &str, arguments: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+    let requests = [
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } },
+        }),
+        serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        call(3, "status", serde_json::json!({})),
+        call(4, "show", serde_json::json!({ "kind": "app", "name": "myapp" })),
+        call(5, "journal", serde_json::json!({ "limit": 2 })),
+        call(6, "show", serde_json::json!({ "kind": "server", "name": "nosuch" })),
+        call(7, "requests", serde_json::json!({})),
+    ];
+    let mut stdin = child.stdin.take().unwrap();
+    for request in &requests {
+        writeln!(stdin, "{request}").unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let answers: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|err| panic!("not JSON-RPC on stdout ({err}): {line}")))
+        .collect();
+    assert_eq!(
+        answers.iter().map(|answer| answer["id"].as_u64().unwrap()).collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5, 6, 7],
+        "the notification got an answer, or a request got none"
+    );
+    assert_eq!(answers[0]["result"]["serverInfo"]["name"], "turnout");
+    let tools: Vec<&str> = answers[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    for tool in ["status", "ps", "show", "journal", "requests", "logs", "history", "doctor", "report"] {
+        assert!(tools.contains(&tool), "no `{tool}` among {tools:?}");
+    }
+    let text = |answer: &serde_json::Value| answer["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    let status: serde_json::Value = serde_json::from_str(&text(&answers[2])).unwrap();
+    assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(status["apps"][0]["server"], "staging");
+    let app: serde_json::Value = serde_json::from_str(&text(&answers[3])).unwrap();
+    assert_eq!(app["name"], "myapp");
+    let journal: Vec<serde_json::Value> = serde_json::from_str(&text(&answers[4])).unwrap();
+    assert_eq!(journal.len(), 2);
+    assert_eq!(journal[1]["action"], "use");
+    assert_eq!(answers[5]["result"]["isError"], true);
+    assert!(text(&answers[5]).contains("there are: staging"), "{}", text(&answers[5]));
+    assert_eq!(text(&answers[6]), "[]");
+}
+
 /// `turnout report` writes the switchyard down for a chat: markdown by
 /// default, the view with `--json`, onto the clipboard with `--copy`.
 #[test]

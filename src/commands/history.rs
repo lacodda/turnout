@@ -27,17 +27,7 @@ pub fn run(name: Option<String>, limit: usize, show: Option<String>, diff: Optio
         let to = find(&records, history::parse_id(to)?)?;
         return output::emit(format, &commits_between(from, to)?, |view| view.text());
     }
-    let mut chosen: Vec<&Record> = match &name {
-        Some(name) => records
-            .iter()
-            .filter(|record| record.target.as_deref() == Some(name) || &record.app == name)
-            .collect(),
-        None => records.iter().collect(),
-    };
-    if chosen.len() > limit {
-        chosen.drain(..chosen.len() - limit);
-    }
-    let views: Vec<DeployView> = chosen.into_iter().map(|record| view(&store, record)).collect();
+    let views = chosen(&store, &records, name.as_deref(), limit);
     output::emit(format, &views, |views| {
         if !views.is_empty() {
             return table(views);
@@ -47,6 +37,28 @@ pub fn run(name: Option<String>, limit: usize, show: Option<String>, diff: Optio
             None => "No deploys recorded yet - every `turnout deploy` from now on is.".to_string(),
         }
     })
+}
+
+/// The newest `limit` deploys of `name` - a target or an app - or of all.
+fn chosen(store: &history::Store, records: &[Record], name: Option<&str>, limit: usize) -> Vec<DeployView> {
+    let mut chosen: Vec<&Record> = match name {
+        Some(name) => records
+            .iter()
+            .filter(|record| record.target.as_deref() == Some(name) || record.app == name)
+            .collect(),
+        None => records.iter().collect(),
+    };
+    if chosen.len() > limit {
+        chosen.drain(..chosen.len() - limit);
+    }
+    chosen.into_iter().map(|record| view(store, record)).collect()
+}
+
+/// What `turnout history NAME -n LIMIT --json` prints.
+pub fn views(name: Option<&str>, limit: usize) -> Result<Vec<DeployView>> {
+    let store = history::Store::open()?;
+    let records = store.all()?;
+    Ok(chosen(&store, &records, name, limit))
 }
 
 fn find(records: &[Record], id: u64) -> Result<&Record> {

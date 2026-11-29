@@ -204,6 +204,12 @@ pub fn run(format: Format, fix: bool, assume_yes: bool, server: Option<Option<St
     Ok(())
 }
 
+/// The local checklist as `turnout doctor --json` prints it - looking only,
+/// repairing nothing.
+pub fn local_view() -> Result<DoctorView> {
+    Ok(DoctorView::new(None, local()?, None, Vec::new()))
+}
+
 /// Run `work` under a spinner on a terminal: the stands and the sessions take
 /// a few seconds when one of them does not answer. Off a terminal, and for
 /// `--json`, nothing is drawn.
