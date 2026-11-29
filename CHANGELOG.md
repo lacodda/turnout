@@ -7,6 +7,22 @@ a version cannot be published below the latest one without making `cargo
 install` and the changelog disagree about what is current. Nothing was withdrawn
 and nothing is missing - the number is simply unused.
 
+## [1.4.0] - 2026-11-29
+
+### Bug Fixes
+- Follow a restart whose launch answer the network lost
+
+### Build
+- Take cookie 0.18.3 for RUSTSEC-2026-0594
+
+### Documentation
+- Show the request log, report and MCP on the README and the docs home
+
+### Features
+- Log every request and write a sanitized HAR
+- Write a snapshot of the switchyard for a chat
+- Serve turnout's views to an assistant, read-only
+
 ## [1.3.0] - 2026-11-23
 
 ### Build
