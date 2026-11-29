@@ -762,7 +762,7 @@ pub(crate) mod tests {
     use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
     use russh::server::{self, Auth as AuthAnswer, ChannelOpenHandle, Msg as ServerMsg, Session as ServerSession};
     use russh::{Channel as ServerChannel, ChannelId};
-    use russh_sftp::protocol::{Attrs, FileAttributes, Handle as SftpHandle, OpenFlags, Status, StatusCode, Version};
+    use russh_sftp::protocol::{Attrs, FileAttributes, Handle, OpenFlags, SftpHandle, Status, StatusCode, Version};
 
     use super::*;
 
@@ -1174,7 +1174,7 @@ pub(crate) mod tests {
     /// uploads and unpacks through both.
     struct TestSftp {
         root: PathBuf,
-        files: HashMap<String, std::fs::File>,
+        files: HashMap<SftpHandle, std::fs::File>,
         real_paths: bool,
         write_limit: Arc<AtomicU64>,
     }
@@ -1209,18 +1209,19 @@ pub(crate) mod tests {
             Ok(Version::new())
         }
 
-        async fn open(&mut self, id: u32, filename: String, _pflags: OpenFlags, _attrs: FileAttributes) -> Result<SftpHandle, Self::Error> {
+        async fn open(&mut self, id: u32, filename: String, _pflags: OpenFlags, _attrs: FileAttributes) -> Result<Handle, Self::Error> {
             let file = std::fs::OpenOptions::new()
                 .create(true)
                 .write(true)
                 .truncate(true)
                 .open(self.resolve(&filename))
                 .map_err(|_| StatusCode::Failure)?;
-            self.files.insert(filename.clone(), file);
-            Ok(SftpHandle { id, handle: filename })
+            let handle = SftpHandle::from(filename);
+            self.files.insert(handle.clone(), file);
+            Ok(Handle { id, handle })
         }
 
-        async fn write(&mut self, id: u32, handle: String, offset: u64, data: Vec<u8>) -> Result<Status, Self::Error> {
+        async fn write(&mut self, id: u32, handle: SftpHandle, offset: u64, data: Vec<u8>) -> Result<Status, Self::Error> {
             if offset + data.len() as u64 > self.write_limit.load(Ordering::SeqCst) {
                 return Err(StatusCode::Failure);
             }
@@ -1231,7 +1232,7 @@ pub(crate) mod tests {
             Ok(done(id))
         }
 
-        async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
+        async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
             self.files.remove(&handle);
             Ok(done(id))
         }
