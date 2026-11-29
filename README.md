@@ -84,6 +84,8 @@ Recent
 - **Tunnels to what a stand keeps private.** `turnout tunnel db@staging 5432` puts the stand's database at `localhost:5432`, in the background, back by itself after a dropped connection. [tunnel](https://lacodda.github.io/turnout/reference/tunnel/)
 - **A quiet console and jobs in the background.** A loader instead of scrollback, the output on the spot when something fails, `--detach` with a desktop notification at the end. [Quiet console](https://lacodda.github.io/turnout/concepts/quiet-console/)
 - **A doctor.** `turnout doctor` says why it does not work, and `doctor --server prod` where a deploy would stop - each with its fix. [doctor](https://lacodda.github.io/turnout/reference/doctor/)
+- **Every request, on the record.** `turnout gateway requests -f` shows what each app asked its stand and what came back; `--har` hands the failing one to the backend team, secrets left out. [gateway](https://lacodda.github.io/turnout/reference/gateway/#requests)
+- **Your assistant reads it for itself.** `turnout mcp` serves status, jobs, entities, the journal and the gateway's requests over MCP, read-only; `turnout report --copy` writes the same down for any chat. [mcp](https://lacodda.github.io/turnout/reference/mcp/)
 - **One window onto it all.** `status`, `status --short` for a prompt line, `--json` on every command that reports, an action journal of every change.
 - **Portable settings.** `export` and `import` between machines, secrets sealed with a passphrase; a file from any release since 0.11 still imports.
 

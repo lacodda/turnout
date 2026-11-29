@@ -86,6 +86,12 @@ A deploy, a stand checked before one, and the window onto it all - recorded from
 	<Card title="The gateway speaks up" icon="warning">
 		When a stand answers 502 or its session expires, the gateway says so - in `status`, in the prompt line, and once on the desktop - instead of leaving you to debug your own app. A stand you can only log in to in a browser gets its session handed over with `turnout cookie set`, straight from the developer tools.
 	</Card>
+	<Card title="Every request, on the record" icon="list-format">
+		`turnout gateway requests -f` shows each request an app makes of its stand as it happens - the method and path, the stand's status or why it did not answer, the time and size - and `--failed` only the ones that went wrong. `--har bug.har` writes them as the file a backend developer opens in a browser's network panel, headers and bodies included, cookies and anything named like a secret left out.
+	</Card>
+	<Card title="An assistant that looks for itself" icon="information">
+		`turnout mcp` serves what turnout knows to Claude Code or any MCP client - where every app points, what the gateway saw, the jobs and how they ended, the journal, the gateway's requests, the doctor's checklist - read-only. No MCP in the chat? `turnout report --copy` writes the same down as markdown to paste.
+	</Card>
 	<Card title="A doctor for why it does not work" icon="magnifier">
 		`turnout doctor` finds the dev server a closed terminal left on the app's port, the dotenv file that names an old gateway port, the stand that is down and the session that lapsed overnight - each with its fix; `--fix` repairs what is turnout's to repair. `doctor --server prod` signs in as the deploy would and says where it would stop: a directory it cannot write, a full disk, a restart that wants a sudo password.
 	</Card>

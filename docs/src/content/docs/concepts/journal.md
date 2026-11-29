@@ -16,7 +16,7 @@ One object per line, so it is `tail`-able, `grep`-able and `jq`-able without a p
 jq -r 'select(.action=="deploy") | "\(.at) \(.app) -> \(.server)"' journal.jsonl
 ```
 
-The five most recent entries also show up at the end of [`turnout status`](/turnout/reference/status/).
+The five most recent entries also show up at the end of [`turnout status`](/turnout/reference/status/), the last thirty in [`turnout report`](/turnout/reference/report/), and an assistant reads them through the `journal` tool of [`turnout mcp`](/turnout/reference/mcp/).
 
 ## What it never contains
 
@@ -28,6 +28,8 @@ A deploy's whole story - its build, its commit, what the restart printed - is in
 
 ## Size
 
-At 1 MiB the file rotates: the current journal becomes `journal.jsonl.1` and a fresh one starts. One previous generation is kept, so the journal cannot grow without bound.
+At 1 MiB the file rotates: the current journal becomes `journal.jsonl.1` and a fresh one starts. One previous generation is kept, so the journal cannot grow without bound; the readers above read both, so a rotation a moment ago does not empty what they show.
+
+The gateway keeps a log of its own in the same spirit, one line per request it carries to a stand - see [`gateway requests`](/turnout/reference/gateway/#requests).
 
 Writing is best-effort - if the journal cannot be written, the command you actually ran still succeeds.

@@ -18,6 +18,8 @@ Every command that reports something takes `--json` and prints the same thing as
 | [`history --json`](/turnout/reference/history/) / `history --show N --json` | An array of deploys / one deploy: target, build (version, commit, `dirty`), outcome, the restart and the check, whether its build is still kept |
 | [`history --diff A B --json`](/turnout/reference/history/#the-commits-between-two-deploys) | The two ends and the commits `added` and `removed` between them |
 | [`deploy --diff --json`](/turnout/reference/deploy/#before-writing---diff) | What a deploy would change, per target: files to add, update and leave, and the bytes it adds |
+| [`gateway requests --json`](/turnout/reference/gateway/#requests) | The latest requests the gateway carried: app, stand, `kind` (`http`, `websocket`), method, path, `status` (`null` for no answer), `error`, `failed`, `took_ms`, `total_ms`, `sent`, `received`, `aborted` |
+| [`report --json`](/turnout/reference/report/) | Everything a report says: apps, groups, the gateway, every job, tunnels, servers, credentials, paths, targets, the latest journal entries and requests |
 
 ```bash
 turnout app list --json | jq -r '.[] | select(.server == "prod") | .name'
@@ -26,13 +28,13 @@ turnout ps --json | jq '[.[] | select(.state == "ready")] | length'
 
 ## One view, two renderings
 
-The text and the JSON are made from one value. A command builds what it knows into a view and either prints that view as JSON or writes it as text - so a field cannot appear in one and be missing from the other, and what a script reads is exactly what you see. The same views will serve turnout's MCP server.
+The text and the JSON are made from one value. A command builds what it knows into a view and either prints that view as JSON or writes it as text - so a field cannot appear in one and be missing from the other, and what a script reads is exactly what you see. The same views are what [`turnout mcp`](/turnout/reference/mcp/) serves an assistant - there is no third shape.
 
 ## The rules
 
 - **Every key is always there.** Something absent is `null`, an empty list is `[]` - never a missing key. A script can index without checking first.
 - **A list is an array of what `show` prints for one.** `app list --json` is `[...]` of the objects `app show NAME --json` prints; an empty catalog is `[]`, not a sentence.
-- **Times are ISO 8601 in UTC**, `2026-10-04T09:12:44Z`; how long ago something happened is for the reader to work out. A duration turnout measured - how long a deploy took - is a number of `seconds`.
+- **Times are ISO 8601 in UTC**, `2026-10-04T09:12:44Z` - a request's to the millisecond, `2026-10-04T09:12:44.318Z`; how long ago something happened is for the reader to work out. A duration turnout measured - how long a deploy took - is a number of `seconds`, a request's a number of milliseconds (`took_ms`).
 - **Names are the catalog's names**; enumerations are lowercase words with underscores (`session_expired`, `not_answering`).
 - **Secrets never appear** - a credential says whether a secret is stored (`secret_stored`), the cookie list names cookies without their values, and the gateway's control token is not in any of it.
 - **stdout holds the JSON and nothing else.** A command that connects to a server still reports its steps - on stderr, whenever `--json` is on the command line ([ADR 0030](https://github.com/lacodda/turnout/blob/main/docs/adr/0030-json-owns-stdout.md)). Up to v0.25, `restore --list --json` and `backup prune --json` printed a progress line in front of their JSON.
