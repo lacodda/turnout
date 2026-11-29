@@ -66,20 +66,48 @@ fn append(entry: &Entry) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The most recent entries, oldest first. Unparsable lines are skipped so a
+/// The most recent entries about `app` - or about anything - oldest first,
+/// from the previous generation too. Unparsable lines are skipped so a
 /// truncated write never breaks the reader.
-pub fn tail(limit: usize) -> Vec<Entry> {
+pub fn tail(app: Option<&str>, limit: usize) -> Vec<Entry> {
     let Ok(dir) = paths::data_dir() else {
         return Vec::new();
     };
-    let Ok(text) = std::fs::read_to_string(dir.join(JOURNAL_FILE)) else {
-        return Vec::new();
-    };
-    let mut entries: Vec<Entry> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    let mut entries: Vec<Entry> = [format!("{JOURNAL_FILE}.1"), JOURNAL_FILE.to_string()]
+        .iter()
+        .filter_map(|name| std::fs::read_to_string(dir.join(name)).ok())
+        .flat_map(|text| text.lines().filter_map(|line| serde_json::from_str::<Entry>(line).ok()).collect::<Vec<_>>())
+        .filter(|entry| app.is_none_or(|app| entry.app.as_deref() == Some(app)))
+        .collect();
     if entries.len() > limit {
         entries.drain(..entries.len() - limit);
     }
     entries
+}
+
+/// One journal entry as `status`, MCP and `report` show it: every key
+/// present, `null` where the entry has nothing.
+#[derive(Serialize)]
+pub struct EntryView {
+    pub at: String,
+    pub action: String,
+    pub app: Option<String>,
+    pub server: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// The views of [`tail`].
+pub fn views(app: Option<&str>, limit: usize) -> Vec<EntryView> {
+    tail(app, limit)
+        .into_iter()
+        .map(|entry| EntryView {
+            at: entry.at,
+            action: entry.action,
+            app: entry.app,
+            server: entry.server,
+            detail: entry.detail,
+        })
+        .collect()
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` from the system clock, without pulling in a date

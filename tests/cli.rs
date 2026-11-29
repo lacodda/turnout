@@ -6467,3 +6467,53 @@ fn a_har_needs_a_running_gateway() {
         .failure()
         .stderr(predicate::str::contains("cannot be used with"));
 }
+
+/// `turnout report` writes the switchyard down for a chat: markdown by
+/// default, the view with `--json`, onto the clipboard with `--copy`.
+#[test]
+fn report_writes_a_snapshot_for_a_chat() {
+    let (dir, project) = workspace();
+    turnout(dir.path()).args(["app", "add", "myapp", "--path"]).arg(&project).assert().success();
+    turnout(dir.path())
+        .args(["server", "add", "staging", "--url", "https://staging.example.com"])
+        .assert()
+        .success();
+    turnout(dir.path()).args(["use", "myapp", "staging", "--no-check"]).assert().success();
+    turnout(dir.path())
+        .arg("report")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("# turnout report\n"))
+        .stdout(predicate::str::contains("## Apps"))
+        .stdout(predicate::str::contains("| myapp | staging |"))
+        .stdout(predicate::str::contains("| staging | https://staging.example.com |"))
+        .stdout(predicate::str::contains("## Latest actions"))
+        .stdout(predicate::str::contains("| use | myapp | staging |"))
+        .stdout(predicate::str::contains("## Latest gateway requests\n\nNone."));
+    let output = turnout(dir.path()).args(["report", "--json"]).output().unwrap();
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    for key in [
+        "generated",
+        "version",
+        "os",
+        "apps",
+        "gateway",
+        "jobs",
+        "servers",
+        "credentials",
+        "paths",
+        "targets",
+        "journal",
+        "requests",
+    ] {
+        assert!(report.get(key).is_some(), "no `{key}` in the report");
+    }
+    assert_eq!(report["apps"][0]["name"], "myapp");
+    turnout(dir.path())
+        .args(["report", "--copy"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("on the clipboard"));
+    assert!(clipboard(dir.path()).unwrap().starts_with("# turnout report"));
+}

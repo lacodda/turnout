@@ -460,6 +460,14 @@ pub enum Command {
         #[arg(short, long)]
         force: bool,
     },
+    /// A snapshot to paste into a chat: apps and their stands, the gateway, jobs, the latest actions and requests
+    Report {
+        /// Put the report on the clipboard instead of printing it
+        #[arg(short, long)]
+        copy: bool,
+        #[command(flatten)]
+        format: Format,
+    },
     /// Update turnout itself to the latest release
     SelfUpdate {
         /// Skip the confirmation prompt

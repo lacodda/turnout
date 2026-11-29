@@ -249,6 +249,7 @@ fn main() {
         cli::Command::Complete { what } => commands::complete::run(what),
         cli::Command::Export { output, with_secrets } => commands::transfer::export(output, with_secrets),
         cli::Command::Import { file, force } => commands::transfer::import(file, force),
+        cli::Command::Report { copy, format } => commands::report::run(copy, format),
         cli::Command::SelfUpdate { assume_yes, force } => commands::self_update::run(assume_yes, force),
         cli::Command::CheckUpdate => update::check_now(),
     };

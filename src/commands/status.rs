@@ -16,6 +16,7 @@ use crate::commands::app::AppView;
 use crate::commands::group::GroupView;
 use crate::commands::jobs::JobView;
 use crate::commands::tunnel::TunnelView;
+use crate::journal::EntryView;
 use crate::output::{self, iso8601};
 use crate::progress::human_span;
 use crate::signal::{self, Kind, Signal};
@@ -36,7 +37,7 @@ pub struct StatusView {
     pub tunnels: Vec<TunnelView>,
     pub catalog: CatalogView,
     /// The latest entries of the journal, newest last.
-    pub recent: Vec<RecentView>,
+    pub recent: Vec<EntryView>,
 }
 
 #[derive(Serialize)]
@@ -85,16 +86,6 @@ pub struct CatalogView {
     pub credentials: Vec<String>,
     pub paths: Vec<String>,
     pub targets: Vec<String>,
-}
-
-/// One journal entry; every key present, `null` where the entry has nothing.
-#[derive(Serialize)]
-pub struct RecentView {
-    pub at: String,
-    pub action: String,
-    pub app: Option<String>,
-    pub server: Option<String>,
-    pub detail: Option<String>,
 }
 
 /// How many journal entries `status` shows.
@@ -152,20 +143,11 @@ pub fn view() -> Result<StatusView> {
         paths: store::load_paths()?.into_iter().map(|p| p.name).collect(),
         targets: store::load_targets()?.into_iter().map(|t| t.name).collect(),
     };
-    view.recent = crate::journal::tail(RECENT)
-        .into_iter()
-        .map(|entry| RecentView {
-            at: entry.at,
-            action: entry.action,
-            app: entry.app,
-            server: entry.server,
-            detail: entry.detail,
-        })
-        .collect();
+    view.recent = crate::journal::views(None, RECENT);
     Ok(view)
 }
 
-fn gateway() -> Result<GatewayView> {
+pub fn gateway() -> Result<GatewayView> {
     use crate::commands::gateway::GatewayState;
     Ok(match crate::commands::gateway::state()? {
         GatewayState::Running(gateway) => GatewayView {
@@ -444,7 +426,7 @@ fn catalog_section(catalog: &CatalogView) -> Vec<String> {
     lines
 }
 
-fn recent_section(recent: &[RecentView], now: u64) -> Vec<String> {
+fn recent_section(recent: &[EntryView], now: u64) -> Vec<String> {
     let mut lines = vec![style::heading("Recent")];
     let ages: Vec<String> = recent
         .iter()
