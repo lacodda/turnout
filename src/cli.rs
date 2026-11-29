@@ -611,6 +611,25 @@ pub enum GatewayCommand {
     },
     /// Stop the gateway - the same as `turnout stop gateway`
     Stop,
+    /// Show the requests the gateway carried to the stands, or write them as a HAR file for a bug report
+    Requests {
+        /// Only this app's requests
+        app: Option<String>,
+        /// Keep printing requests as they come, until Ctrl+C
+        #[arg(short, long, conflicts_with_all = ["json", "har"])]
+        follow: bool,
+        /// Only the latest N (default 50; with --har, every one the gateway holds)
+        #[arg(short = 'n', long, value_name = "N")]
+        lines: Option<usize>,
+        /// Only the ones that failed: no answer, 400 and above, or an answer that broke off
+        #[arg(long)]
+        failed: bool,
+        /// Write them to FILE as HAR - headers and bodies, secrets left out; `-` for standard output
+        #[arg(long, value_name = "FILE", conflicts_with = "json")]
+        har: Option<PathBuf>,
+        #[command(flatten)]
+        format: Format,
+    },
 }
 
 #[derive(Subcommand)]

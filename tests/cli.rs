@@ -1790,6 +1790,16 @@ fn spawn_stand(listener: std::net::TcpListener) -> u16 {
                 .route("/bye", get(|| async { ([("set-cookie", "sid=deleted; Path=/; Max-Age=0")], "bye") }))
                 // A stand whose application is down behind its proxy.
                 .route("/down", get(|| async { (axum::http::StatusCode::BAD_GATEWAY, "bad gateway") }))
+                // A sign-in that answers with a token in its body.
+                .route(
+                    "/sign-in",
+                    axum::routing::post(|body: String| async move {
+                        (
+                            [("content-type", "application/json"), ("set-cookie", "sid=abc123; Path=/; HttpOnly")],
+                            format!("{{\"ok\":true,\"token\":\"t0k3n-{}\"}}", body.len()),
+                        )
+                    }),
+                )
                 .route("/sick/health", get(|| async { (axum::http::StatusCode::SERVICE_UNAVAILABLE, "unavailable") }))
                 .route(
                     "/login",
@@ -6272,4 +6282,188 @@ fn a_watch_needs_a_build_to_watch() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("no build command for --build to run"));
+}
+
+/// `gateway requests --json`, parsed.
+fn requests_json(data_dir: &std::path::Path, args: &[&str]) -> Vec<serde_json::Value> {
+    let output = turnout(data_dir).args(["gateway", "requests", "--json"]).args(args).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout).unwrap_or_else(|err| panic!("{err}: {}", String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The values that must never reach the request log or a HAR: the stand's
+/// session cookie, a token in a query, a password in a body, a token in an
+/// answer.
+const SECRETS: [&str; 4] = ["abc123", "q5ecret", "hunter2", "t0k3n"];
+
+/// Every request the gateway carries leaves a line - the stand's answer, a
+/// stand that is not there, a WebSocket - and the latest ones go out whole
+/// as a HAR. Neither keeps a secret: the log has no cookie, header or body,
+/// and the HAR names cookies and secret fields and leaves out their values.
+#[test]
+fn the_gateway_logs_its_requests_and_hands_out_a_har_without_secrets() {
+    let (dir, project) = workspace();
+    let (stand_port, stand_listener) = reserved_port();
+    let (gateway_port, gateway_reservation) = reserved_port();
+    let (gone_port, gone_reservation) = reserved_port();
+    drop(gone_reservation);
+    spawn_stand(stand_listener);
+    for (name, port) in [("stand", stand_port), ("gone", gone_port)] {
+        turnout(dir.path())
+            .args(["server", "add", name, "--url", &format!("http://127.0.0.1:{port}")])
+            .assert()
+            .success();
+    }
+    turnout(dir.path())
+        .args(["app", "add", "myapp", "--path"])
+        .arg(&project)
+        .args(["--port", &gateway_port.to_string()])
+        .assert()
+        .success();
+    turnout(dir.path()).args(["use", "myapp", "stand", "--no-check"]).assert().success();
+    turnout(dir.path())
+        .args(["gateway", "requests"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No requests in the gateway's log yet"));
+    let _gateway = run_gateway(dir.path(), gateway_reservation);
+
+    let base = format!("http://127.0.0.1:{gateway_port}");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let client = reqwest::Client::new();
+        assert_eq!(client.get(format!("{base}/hello")).send().await.unwrap().status(), 200);
+        let echoed = client.get(format!("{base}/echo-cookie?access_token=q5ecret&page=2")).send().await.unwrap();
+        assert_eq!(echoed.text().await.unwrap(), "sid=abc123", "the jar did not send the cookie");
+        let signed = client
+            .post(format!("{base}/sign-in"))
+            .header("content-type", "application/json")
+            .body(r#"{"user":"me","password":"hunter2"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert!(signed.text().await.unwrap().contains("t0k3n"));
+        assert_eq!(client.get(format!("{base}/down")).send().await.unwrap().status(), 502);
+    });
+    wait_until("four lines in the request log", || requests_json(dir.path(), &[]).len() == 4);
+    runtime.block_on(async {
+        use futures_util::{SinkExt, StreamExt};
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{gateway_port}/ws")).await.unwrap();
+        socket.send(tokio_tungstenite::tungstenite::Message::text("ping")).await.unwrap();
+        assert_eq!(socket.next().await.unwrap().unwrap().to_text().unwrap(), "echo: ping");
+        socket.close(None).await.unwrap();
+    });
+    wait_until("the WebSocket's line", || requests_json(dir.path(), &[]).len() == 5);
+    // The binding is read per request, and so is the stand in the log.
+    turnout(dir.path()).args(["use", "myapp", "gone", "--no-check"]).assert().success();
+    let status = runtime.block_on(async { reqwest::get(format!("{base}/nowhere")).await.unwrap().status() });
+    assert_eq!(status, 502);
+    wait_until("the unanswered request's line", || requests_json(dir.path(), &[]).len() == 6);
+
+    let lines = requests_json(dir.path(), &[]);
+    let paths: Vec<&str> = lines.iter().map(|line| line["path"].as_str().unwrap()).collect();
+    assert_eq!(
+        paths,
+        ["/hello", "/echo-cookie?access_token=[redacted]&page=2", "/sign-in", "/down", "/ws", "/nowhere"]
+    );
+    assert_eq!(lines[0]["status"], 200);
+    assert_eq!(lines[0]["server"], "stand");
+    assert_eq!(lines[0]["received"], "hello from the stand".len());
+    assert_eq!(lines[2]["method"], "POST");
+    assert_eq!(lines[2]["sent"], r#"{"user":"me","password":"hunter2"}"#.len());
+    assert_eq!(lines[3]["status"], 502);
+    assert_eq!(lines[3]["failed"], true);
+    assert_eq!(lines[4]["kind"], "websocket");
+    assert_eq!(lines[4]["status"], 101);
+    assert_eq!(lines[4]["sent"], 4);
+    assert_eq!(lines[4]["received"], "echo: ping".len());
+    assert_eq!(lines[5]["server"], "gone");
+    assert_eq!(lines[5]["status"], serde_json::Value::Null);
+    assert!(lines[5]["error"].as_str().unwrap().contains("stand 'gone' is unreachable"), "{}", lines[5]);
+    for line in &lines {
+        for key in [
+            "at", "app", "server", "kind", "method", "path", "status", "error", "failed", "took_ms", "total_ms", "sent", "received", "aborted",
+        ] {
+            assert!(line.get(key).is_some(), "{key} is missing from {line}");
+        }
+    }
+
+    let failed = requests_json(dir.path(), &["--failed"]);
+    assert_eq!(
+        failed.iter().map(|line| line["path"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["/down", "/nowhere"]
+    );
+    assert_eq!(requests_json(dir.path(), &["-n", "1"])[0]["path"], "/nowhere");
+    assert!(requests_json(dir.path(), &["otherapp"]).is_empty());
+    turnout(dir.path())
+        .args(["gateway", "requests", "myapp"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("myapp -> stand"))
+        .stdout(predicate::str::contains("/sign-in"))
+        .stdout(predicate::str::contains("stand 'gone' is unreachable"));
+
+    let log = std::fs::read_to_string(dir.path().join("logs").join("gateway.requests.jsonl")).unwrap();
+    for secret in SECRETS {
+        assert!(!log.contains(secret), "{secret} reached the request log: {log}");
+    }
+
+    let har_path = dir.path().join("bug.har");
+    turnout(dir.path())
+        .args(["gateway", "requests", "--har"])
+        .arg(&har_path)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Wrote 6 requests to"));
+    let text = std::fs::read_to_string(&har_path).unwrap();
+    for secret in SECRETS {
+        assert!(!text.contains(secret), "{secret} reached the HAR");
+    }
+    let har: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let entries = har["log"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 6);
+    assert_eq!(har["log"]["version"], "1.2");
+    assert_eq!(entries[0]["response"]["cookies"][0]["name"], "sid");
+    assert_eq!(entries[0]["response"]["content"]["text"], "hello from the stand");
+    assert_eq!(entries[1]["request"]["cookies"][0]["name"], "sid", "the cookie the jar sent is not named");
+    assert_eq!(
+        entries[1]["request"]["url"],
+        format!("http://127.0.0.1:{stand_port}/echo-cookie?access_token=[redacted]&page=2")
+    );
+    let sent = entries[2]["request"]["postData"]["text"].as_str().unwrap();
+    assert!(sent.contains(r#""user":"me""#) && sent.contains(r#""password":"[redacted]""#), "{sent}");
+    let answered = entries[2]["response"]["content"]["text"].as_str().unwrap();
+    assert!(answered.contains(r#""ok":true"#) && answered.contains(r#""token":"[redacted]""#), "{answered}");
+    assert_eq!(entries[5]["response"]["status"], 0);
+    assert!(entries[5]["_error"].as_str().unwrap().contains("unreachable"));
+
+    // The same filters as the listing; `-` is standard output.
+    let output = turnout(dir.path())
+        .args(["gateway", "requests", "--failed", "-n", "1", "--har", "-"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let har: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let entries = har["log"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["request"]["method"], "GET");
+    assert_eq!(entries[0]["_server"], "gone");
+}
+
+/// A HAR is made of what the running gateway holds in memory; without one
+/// there is nothing to make it of, and the refusal says how to get one.
+#[test]
+fn a_har_needs_a_running_gateway() {
+    let (dir, project) = workspace();
+    turnout(dir.path()).args(["app", "add", "myapp", "--path"]).arg(&project).assert().success();
+    turnout(dir.path())
+        .args(["gateway", "requests", "--har", "bug.har"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("the gateway is not running"));
+    turnout(dir.path())
+        .args(["gateway", "requests", "--har", "bug.har", "--json"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot be used with"));
 }

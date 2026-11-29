@@ -81,6 +81,12 @@ A signal shows in three places:
 
 The gateway's log - `turnout logs gateway` - has a line for every signal that goes up and down, so an afternoon of outages can be read back later.
 
+## Every request, on the record
+
+A signal says a stand is down; the request log says which request found out. The gateway writes a line for every request it carries - the app, the stand, the method and path, the stand's status or why it did not answer, how long it took - and [`turnout gateway requests`](/turnout/reference/gateway/#requests) reads it, `-f` as it happens and `--failed` for the ones that went wrong. The line holds no header and no body, and a query parameter named like a secret is written `[redacted]`, so the log is safe to hand over.
+
+The latest exchanges the gateway also keeps whole, headers and bodies, in its memory only - where the jar's cookies are. `gateway requests --har` turns them into the file a backend developer opens in a browser's network panel, sanitized on the way out: cookies by name, and the value of anything named like a secret replaced, wherever in the file it turns up.
+
 ## Daily flow
 
 ```bash

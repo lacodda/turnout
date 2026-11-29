@@ -56,6 +56,7 @@ struct Ctx {
     jars: Jars,
     clients: Clients,
     watch: Watch,
+    log: crate::requests::Log,
 }
 
 /// The gateway's eye on the stands: the board of signals, and where a change
@@ -283,6 +284,7 @@ pub fn run(front_port: Option<u16>, log: Option<std::path::PathBuf>) -> Result<(
         // session's toast sends its "Log in" there, and when the door was
         // asked for and failed, the port asked for is another process's.
         let watch = Watch::start(door, ports.clone());
+        let requests = crate::requests::Log::start();
         for (app, port, listener) in listeners {
             let ctx = Ctx {
                 app,
@@ -290,6 +292,7 @@ pub fn run(front_port: Option<u16>, log: Option<std::path::PathBuf>) -> Result<(
                 jars: jars.clone(),
                 clients: clients.clone(),
                 watch: watch.clone(),
+                log: requests.clone(),
             };
             let router = axum::Router::new().fallback(proxy).with_state(ctx);
             tokio::spawn(async move { axum::serve(listener, router).await });
@@ -299,7 +302,14 @@ pub fn run(front_port: Option<u16>, log: Option<std::path::PathBuf>) -> Result<(
         let control = match open_control().await {
             Ok((port, listener)) => {
                 let token = crate::control::token();
-                tokio::spawn(crate::control::serve(listener, token.clone(), jars.clone(), clients.clone(), watch.clone()));
+                tokio::spawn(crate::control::serve(
+                    listener,
+                    token.clone(),
+                    jars.clone(),
+                    clients.clone(),
+                    watch.clone(),
+                    requests.clone(),
+                ));
                 Some(crate::registry::Control { port, token })
             }
             Err(err) => {
@@ -326,12 +336,19 @@ async fn open_control() -> std::io::Result<(u16, tokio::net::TcpListener)> {
 }
 
 async fn proxy(State(ctx): State<Ctx>, req: Request) -> Response {
+    // Every exchange leaves a line in the request log, however it ends: the
+    // trace is handed on with the answer, or kept here with the reason it
+    // never got one.
+    let mut trace = Some(ctx.log.begin(&ctx.app, req.method(), req.uri(), req.version()));
     let result = if is_websocket_upgrade(req.headers()) {
-        websocket_proxy(ctx, req).await
+        websocket_proxy(ctx, req, &mut trace).await
     } else {
-        forward(ctx, req).await
+        forward(ctx, req, &mut trace).await
     };
     result.unwrap_or_else(|err| {
+        if let Some(trace) = trace.take() {
+            trace.failed(&format!("{err:#}"));
+        }
         Response::builder()
             .status(StatusCode::BAD_GATEWAY)
             .header("content-type", "text/plain; charset=utf-8")
@@ -354,7 +371,7 @@ fn resolve_binding(ctx: &Ctx) -> Result<Server> {
         .ok_or_else(|| anyhow!("server '{server_name}' is gone from the catalog"))
 }
 
-async fn forward(ctx: Ctx, req: Request) -> Result<Response> {
+async fn forward(ctx: Ctx, req: Request, trace: &mut Option<crate::requests::Trace>) -> Result<Response> {
     let server = resolve_binding(&ctx)?;
     let server_name = server.name.clone();
     let client = client_for(&ctx.clients, &server)?;
@@ -365,6 +382,9 @@ async fn forward(ctx: Ctx, req: Request) -> Result<Response> {
     let path_query = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/").to_string();
     let target = format!("{}{}", server.url.trim_end_matches('/'), path_query);
     let url = reqwest::Url::parse(&target).with_context(|| format!("'{target}' is not a URL"))?;
+    if let Some(trace) = trace.as_mut() {
+        trace.bound(&server_name, &target);
+    }
     let mut headers = parts.headers;
     strip_hop_headers(&mut headers);
     headers.remove(HOST);
@@ -382,17 +402,29 @@ async fn forward(ctx: Ctx, req: Request) -> Result<Response> {
     }
 
     let body = axum::body::to_bytes(body, MAX_REQUEST_BODY).await.context("request body too large")?;
+    if let Some(trace) = trace.as_mut() {
+        trace.sending(&headers, &body);
+    }
+    // An answer to HEAD has no body by protocol: nobody reads one, and that
+    // is no abort.
+    let bodiless_request = parts.method == Method::HEAD;
     let started = Instant::now();
     let upstream = match client.request(parts.method, url.clone()).headers(headers).body(body).send().await {
         Ok(upstream) => upstream,
         Err(err) => {
             ctx.watch.see(&ctx.app, &server_name, Seen::Unreachable);
-            bail!("stand '{server_name}' is unreachable: {err}");
+            // The causes, not the URL: reqwest names the address in full, and
+            // its query may hold what the request log must not keep.
+            bail!("stand '{server_name}' is unreachable: {}", crate::requests::reason(&err));
         }
     };
     let took = started.elapsed();
 
     let status = upstream.status();
+    if let Some(trace) = trace.as_mut() {
+        trace.answered(status.as_u16(), upstream.version(), upstream.headers());
+    }
+    let bodiless = bodiless_request || matches!(status.as_u16(), 204 | 304);
     let mut resp_headers = upstream.headers().clone();
     ctx.watch.see(
         &ctx.app,
@@ -425,7 +457,8 @@ async fn forward(ctx: Ctx, req: Request) -> Result<Response> {
     if let Some(headers_mut) = response.headers_mut() {
         *headers_mut = resp_headers;
     }
-    Ok(response.body(Body::from_stream(upstream.bytes_stream()))?)
+    let body = crate::requests::Recorded::new(upstream.bytes_stream().boxed(), trace.take(), bodiless);
+    Ok(response.body(Body::from_stream(body))?)
 }
 
 pub(crate) fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
@@ -438,7 +471,7 @@ pub(crate) fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
 /// Proxy a WebSocket: accept the browser's upgrade, open a matching connection
 /// to the stand (jar cookies attached, TLS per server policy) and pump frames
 /// both ways until either side closes.
-async fn websocket_proxy(ctx: Ctx, req: Request) -> Result<Response> {
+async fn websocket_proxy(ctx: Ctx, req: Request, trace: &mut Option<crate::requests::Trace>) -> Result<Response> {
     let (mut parts, _body) = req.into_parts();
     let mut upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &())
         .await
@@ -483,6 +516,13 @@ async fn websocket_proxy(ctx: Ctx, req: Request) -> Result<Response> {
         None
     };
 
+    let mut trace = trace.take();
+    if let Some(trace) = trace.as_mut() {
+        trace.bound(&server_name, handshake.as_str());
+        trace.websocket();
+        trace.sending(request.headers(), &[]);
+    }
+
     let (app, watch) = (ctx.app.clone(), ctx.watch.clone());
     Ok(upgrade.on_upgrade(move |client| async move {
         match tokio_tungstenite::connect_async_tls_with_config(request, None, false, connector).await {
@@ -493,7 +533,14 @@ async fn websocket_proxy(ctx: Ctx, req: Request) -> Result<Response> {
                     got_cookies: false,
                 };
                 watch.see(&app, &server_name, seen);
-                pump(client, upstream).await;
+                if let Some(trace) = trace.as_mut() {
+                    trace.answered(response.status().as_u16(), response.version(), response.headers());
+                }
+                let (sent, received) = pump(client, upstream).await;
+                if let Some(mut trace) = trace {
+                    trace.counted(sent, received);
+                    trace.finish();
+                }
             }
             Err(err) => {
                 // A stand that answered the upgrade with a status said
@@ -508,6 +555,12 @@ async fn websocket_proxy(ctx: Ctx, req: Request) -> Result<Response> {
                 };
                 watch.see(&app, &server_name, seen);
                 eprintln!("turnout gateway: websocket to '{server_name}' failed: {err}");
+                if let Some(mut trace) = trace {
+                    if let tokio_tungstenite::tungstenite::Error::Http(response) = &err {
+                        trace.answered(response.status().as_u16(), response.version(), response.headers());
+                    }
+                    trace.failed(&format!("the stand refused the WebSocket: {err}"));
+                }
             }
         }
     }))
@@ -570,30 +623,39 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyServerCert {
     }
 }
 
-pub(crate) async fn pump<S>(client: WebSocket, upstream: tokio_tungstenite::WebSocketStream<S>)
+/// Pump frames both ways until either side closes; the payload bytes that
+/// went to the stand, and the ones that came back.
+pub(crate) async fn pump<S>(client: WebSocket, upstream: tokio_tungstenite::WebSocketStream<S>) -> (u64, u64)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let (mut client_tx, mut client_rx) = client.split();
     let (mut upstream_tx, mut upstream_rx) = upstream.split();
     let to_stand = async {
+        let mut sent = 0u64;
         while let Some(Ok(message)) = client_rx.next().await {
-            if upstream_tx.send(client_to_stand(message)).await.is_err() {
+            let message = client_to_stand(message);
+            sent += message.len() as u64;
+            if upstream_tx.send(message).await.is_err() {
                 break;
             }
         }
         let _ = upstream_tx.close().await;
+        sent
     };
     let to_client = async {
+        let mut received = 0u64;
         while let Some(Ok(message)) = upstream_rx.next().await {
+            received += message.len() as u64;
             let Some(message) = stand_to_client(message) else { continue };
             if client_tx.send(message).await.is_err() {
                 break;
             }
         }
         let _ = client_tx.close().await;
+        received
     };
-    tokio::join!(to_stand, to_client);
+    tokio::join!(to_stand, to_client)
 }
 
 fn client_to_stand(message: ClientMessage) -> StandMessage {

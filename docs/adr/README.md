@@ -43,3 +43,4 @@ Technical decisions that shape turnout, in the order they were made. Format: Con
 | [0037](0037-a-deploy-sends-what-the-stand-lacks.md) | A deploy sends what the stand does not have, and nothing else | accepted |
 | [0038](0038-a-copy-tops-up-a-folder-and-removes-nothing.md) | A copy tops up a folder, removes nothing, and hands what it wrote to the folder's group | accepted |
 | [0039](0039-a-watch-looks-and-deploys-whole-builds.md) | A watch looks at the files, and deploys a change once it has settled | accepted |
+| [0040](0040-the-gateway-logs-a-line-and-holds-the-rest.md) | The gateway logs a line per request, and holds the rest in memory | accepted |

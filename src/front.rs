@@ -234,7 +234,11 @@ async fn websocket(app: &App, dev_port: u16, req: Request) -> Result<Response> {
     let name = app.name.clone();
     Ok(upgrade.on_upgrade(move |client| async move {
         match tokio_tungstenite::connect_async(request).await {
-            Ok((upstream, _response)) => crate::gateway::pump(client, upstream).await,
+            // The door's traffic is the dev server's, not a stand's: the
+            // request log does not count it.
+            Ok((upstream, _response)) => {
+                crate::gateway::pump(client, upstream).await;
+            }
             Err(err) => eprintln!("turnout front door: websocket to '{name}' failed: {err}"),
         }
     }))

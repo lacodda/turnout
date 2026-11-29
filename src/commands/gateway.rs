@@ -1,12 +1,15 @@
+use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-use crate::cli::GatewayCommand;
+use crate::cli::{Format, GatewayCommand};
 use crate::model::Gateway;
 use crate::registry::{self, Work};
-use crate::{gateway, process, store};
+use crate::requests::{Filter, RequestView};
+use crate::{gateway, output, process, store, style};
 
 pub fn run(command: GatewayCommand) -> Result<()> {
     match command {
@@ -21,7 +24,182 @@ pub fn run(command: GatewayCommand) -> Result<()> {
             gateway::run(front_port, log)
         }
         GatewayCommand::Stop => crate::commands::jobs::stop(Some(registry::GATEWAY.to_string()), None),
+        GatewayCommand::Requests {
+            app,
+            follow,
+            lines,
+            failed,
+            har,
+            format,
+        } => requests(Filter { app, failed }, follow, lines, har.as_deref(), format),
     }
+}
+
+// --- the request log -----------------------------------------------------------------
+
+/// How many requests the listing shows unless told otherwise.
+const LISTED: usize = 50;
+
+/// How often `--follow` looks at the log.
+const FOLLOW_EVERY: Duration = Duration::from_millis(250);
+
+/// `gateway requests`.
+fn requests(filter: Filter, follow: bool, lines: Option<usize>, har: Option<&Path>, format: Format) -> Result<()> {
+    if let Some(file) = har {
+        return write_har(&filter, lines, file);
+    }
+    let count = lines.unwrap_or(LISTED);
+    if !follow {
+        let views = crate::requests::views(&filter, count)?;
+        return output::emit(format, &views, |views| listing(views, &filter));
+    }
+    let (lines, mut follower) = crate::requests::read_and_follow(&filter, count)?;
+    // The widest route any app can take, so the lines still to come line up
+    // with the ones already printed.
+    let apps = store::load_apps().unwrap_or_default();
+    let servers = store::load_servers().unwrap_or_default();
+    let widest = |names: Vec<usize>| names.into_iter().max().unwrap_or(0);
+    let mut printer = Printer {
+        route_width: widest(apps.iter().map(|app| app.name.chars().count()).collect())
+            + " -> ".len()
+            + widest(servers.iter().map(|server| server.name.chars().count()).collect()),
+        day: None,
+    };
+    let mut stdout = std::io::stdout().lock();
+    for line in &lines {
+        for text in printer.lines(&RequestView::from(line)) {
+            writeln!(stdout, "{text}")?;
+        }
+    }
+    stdout.flush()?;
+    if registry::gateway()?.is_none() {
+        eprintln!("note: the gateway is not running - its requests show up here once it is: `turnout gateway start`");
+    }
+    // Until Ctrl+C: a gateway restarted meanwhile goes on writing the same log.
+    loop {
+        for line in follower.next()?.iter().filter(|line| filter.admits(line)) {
+            for text in printer.lines(&RequestView::from(line)) {
+                writeln!(stdout, "{text}")?;
+            }
+        }
+        stdout.flush()?;
+        std::thread::sleep(FOLLOW_EVERY);
+    }
+}
+
+/// The listing, or why there is nothing in it.
+fn listing(views: &[RequestView], filter: &Filter) -> String {
+    if views.is_empty() {
+        let whose = filter.app.as_deref().map(|app| format!(" of '{app}'")).unwrap_or_default();
+        return if filter.failed {
+            format!("No failed requests{whose} in the gateway's log.")
+        } else {
+            format!("No requests{whose} in the gateway's log yet - it writes a line for every request it carries to a stand.")
+        };
+    }
+    let mut printer = Printer {
+        route_width: views.iter().map(|view| route(view).chars().count()).max().unwrap_or(0),
+        day: None,
+    };
+    views.iter().flat_map(|view| printer.lines(view)).collect::<Vec<_>>().join(
+        "
+",
+    )
+}
+
+/// `web -> staging`, or the app alone when no stand was picked.
+fn route(view: &RequestView) -> String {
+    match &view.server {
+        Some(server) => format!("{} -> {server}", view.app),
+        None => view.app.clone(),
+    }
+}
+
+/// Writes request lines one after another: a date line when the day
+/// changes, the route padded to the widest seen so far.
+#[derive(Default)]
+struct Printer {
+    route_width: usize,
+    day: Option<String>,
+}
+
+impl Printer {
+    fn lines(&mut self, view: &RequestView) -> Vec<String> {
+        let mut out = Vec::new();
+        let (day, time) = (view.at.get(..10).unwrap_or_default(), view.at.get(11..19).unwrap_or_default());
+        if self.day.as_deref() != Some(day) {
+            out.push(style::dim(&format!("{day} (UTC)")));
+            self.day = Some(day.to_string());
+        }
+        let route = route(view);
+        self.route_width = self.route_width.max(route.chars().count());
+        let status = match view.status {
+            Some(status @ 200..=299) | Some(status @ 101) => style::good(&status.to_string()),
+            Some(status @ 300..=399) => status.to_string(),
+            Some(status @ 400..=499) => style::warn(&status.to_string()),
+            Some(status) => style::bad(&status.to_string()),
+            None => style::bad("---"),
+        };
+        let method = if view.kind == "websocket" { "WS" } else { view.method.as_str() };
+        let mut facts = vec![crate::requests::span(view.total_ms)];
+        if view.status.is_some() {
+            facts.push(crate::progress::human_bytes(view.received));
+        }
+        let mut line = format!(
+            "  {time}  {}  {status}  {method:<7} {}  {}",
+            style::pad(&style::name(&route), &route, self.route_width),
+            view.path,
+            style::dim(&facts.join(" · "))
+        );
+        if let Some(error) = &view.error {
+            line.push_str(&format!("  {}", style::bad(error)));
+        }
+        if view.aborted {
+            line.push_str(&format!("  {}", style::dim("(the browser went away)")));
+        }
+        out.push(line);
+        out
+    }
+}
+
+/// `gateway requests --har FILE`: the exchanges the running gateway holds,
+/// sanitized, as a HAR file - or on standard output for `-`.
+fn write_har(filter: &Filter, last: Option<usize>, file: &Path) -> Result<()> {
+    let gateway = registry::gateway()?.filter(probe).context(
+        "the gateway is not running - it keeps the headers and bodies a HAR is made of in memory: start it with `turnout gateway start` and make the requests again",
+    )?;
+    let control = gateway
+        .control
+        .as_ref()
+        .context("this gateway was started by an older turnout and hands out no requests - restart it: `turnout gateway stop`, then `turnout gateway start`")?;
+    let query = crate::control::HarQuery {
+        app: filter.app.clone(),
+        failed: filter.failed,
+        last,
+    };
+    let har = crate::control::har(control, &query)?;
+    let count = har["log"]["entries"].as_array().map_or(0, Vec::len);
+    let text = format!(
+        "{}
+",
+        serde_json::to_string_pretty(&har)?
+    );
+    if file == Path::new("-") {
+        print!("{text}");
+        return Ok(());
+    }
+    std::fs::write(file, text).with_context(|| format!("cannot write {}", file.display()))?;
+    let plural = if count == 1 { "" } else { "s" };
+    println!("Wrote {count} request{plural} to {}.", file.display());
+    if count == 0 {
+        println!(
+            "  The gateway holds none that match - it keeps the latest {} whole, from the moment it started.",
+            crate::requests::HELD
+        );
+    } else {
+        println!("  Cookies, Authorization and whatever is named like a secret are [redacted]; the file's comment says what else is left out.");
+    }
+    Ok(())
 }
 
 /// How long a freshly spawned gateway gets to record itself and answer on its

@@ -11,13 +11,15 @@
 //! The channel only ever answers with cookie *names*. Values go in and stay in.
 //! The one request that goes further is the session check `doctor` makes: the
 //! gateway asks the stand, and the channel answers with what the stand said.
+//! And `gateway requests --har` asks for the exchanges the gateway holds, which
+//! come out sanitized: cookies by name, secrets as `[redacted]` (ADR 0040).
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -110,6 +112,17 @@ struct Ctx {
     jars: Jars,
     clients: Clients,
     watch: Watch,
+    log: crate::requests::Log,
+}
+
+/// Which held exchanges a HAR is made of: the filter `gateway requests`
+/// takes, and how many of the latest.
+#[derive(Serialize, Deserialize, Default)]
+pub struct HarQuery {
+    pub app: Option<String>,
+    #[serde(default)]
+    pub failed: bool,
+    pub last: Option<usize>,
 }
 
 /// A fresh token: 32 random bytes, as hex.
@@ -121,12 +134,19 @@ pub fn token() -> String {
 }
 
 /// Serve the channel on `listener` until the gateway stops.
-pub async fn serve(listener: tokio::net::TcpListener, token: String, jars: Jars, clients: Clients, watch: Watch) {
+pub async fn serve(listener: tokio::net::TcpListener, token: String, jars: Jars, clients: Clients, watch: Watch, log: crate::requests::Log) {
     let router = axum::Router::new()
         .route("/jars", get(list))
         .route("/jar/{app}/{server}", put(set).delete(clear))
         .route("/jar/{app}/{server}/check", post(check_jar))
-        .with_state(Ctx { token, jars, clients, watch });
+        .route("/har", get(held_har))
+        .with_state(Ctx {
+            token,
+            jars,
+            clients,
+            watch,
+            log,
+        });
     let _ = axum::serve(listener, router).await;
 }
 
@@ -225,6 +245,17 @@ async fn check_jar(State(ctx): State<Ctx>, Path((app, server)): Path<(String, St
     }
 }
 
+async fn held_har(State(ctx): State<Ctx>, headers: HeaderMap, Query(query): Query<HarQuery>) -> Response {
+    if !authorized(&ctx, &headers) {
+        return refused();
+    }
+    let filter = crate::requests::Filter {
+        app: query.app,
+        failed: query.failed,
+    };
+    Json(ctx.log.har(&filter, query.last)).into_response()
+}
+
 // --- the client side ---------------------------------------------------------------
 
 /// Replace the jar of `app` on `server` with `cookies`.
@@ -248,6 +279,19 @@ pub fn jars(control: &Control) -> Result<Vec<JarView>> {
 pub fn check(control: &Control, app: &str, server: &str) -> Result<SessionCheck> {
     let text = request(control, reqwest::Method::POST, &format!("/jar/{app}/{server}/check"), None)?;
     serde_json::from_str(&text).context("the gateway answered with something other than a session check")
+}
+
+/// The exchanges the gateway holds whole, as a sanitized HAR document.
+pub fn har(control: &Control, query: &HarQuery) -> Result<serde_json::Value> {
+    let mut path = format!("/har?failed={}", query.failed);
+    if let Some(app) = &query.app {
+        path.push_str(&format!("&app={}", crate::requests::percent_encode(app)));
+    }
+    if let Some(last) = query.last {
+        path.push_str(&format!("&last={last}"));
+    }
+    let text = request(control, reqwest::Method::GET, &path, None)?;
+    serde_json::from_str(&text).context("the gateway answered with something other than a HAR")
 }
 
 fn request(control: &Control, method: reqwest::Method, path: &str, body: Option<Vec<u8>>) -> Result<String> {

@@ -7,6 +7,7 @@ sidebar:
 
 ```bash
 turnout gateway <start|run|stop>
+turnout gateway requests [APP] [-f] [-n N] [--failed] [--json | --har FILE]
 ```
 
 The gateway has two kinds of doors. Per app, it listens on `localhost` - one port per app, [assigned by turnout](/turnout/reference/app/#ports-turnout-hands-out) when the app is registered - and forwards every request to the server the app is currently [bound to](/turnout/reference/use/); how it treats cookies and redirects is described in [The Dev Gateway](/turnout/concepts/gateway/). On top of that, one [front door](#the-front-door) answers by name: `http://myapp.localhost` reaches the dev server turnout started for `myapp`.
@@ -40,6 +41,53 @@ turnout gateway run     # foreground, Ctrl+C to stop
 ```
 
 The same server in the foreground - handy for watching it work. `start` spawns exactly this. A foreground gateway is recorded too, so `dev`, `open` and `ps` know its door; its output stays in the terminal.
+
+## requests
+
+```bash
+turnout gateway requests              # the latest 50, every app
+turnout gateway requests web -f       # web's requests as they come, until Ctrl+C
+turnout gateway requests --failed     # no answer, 400 and above, or an answer that broke off
+turnout gateway requests web --failed --har bug.har
+```
+
+Every request the gateway carries to a stand leaves a line in its request log: when it came, the app and the stand it went to, the method and the path, what the stand answered - or why it did not - how long the answer took and how big it was. A WebSocket is one line, written when it closes, with what it carried each way.
+
+```text
+2026-11-28 (UTC)
+  10:00:03  web -> staging  200  GET     /api/users?page=2  34 ms · 1.20 KiB
+  10:00:04  web -> staging  500  POST    /api/orders  120 ms · 87 B
+  10:00:09  web -> staging  101  WS      /ws/notifications  4m 12s · 18.04 KiB
+  10:00:11  web -> gone     ---  GET     /api/profile  2 ms  stand 'gone' is unreachable: error sending request: client error (Connect): tcp connect error
+```
+
+| Flag | Short | Description |
+| --- | --- | --- |
+| `APP` | | Only this app's requests; every app's when left out |
+| `--follow` | `-f` | Print what is there, then every request as it comes, until Ctrl+C - a gateway restarted meanwhile goes on writing the same log |
+| `--lines <N>` | `-n` | Only the latest `N` (50 when not given; with `--har`, every one the gateway holds) |
+| `--failed` | | Only the ones that failed: no answer, a status of 400 or above, or an answer that broke off halfway |
+| `--json` | | The requests as a JSON array - see [JSON output](/turnout/concepts/json-output/) |
+| `--har <FILE>` | | Write them as a HAR file instead, with headers and bodies - `-` writes it to standard output |
+
+**The log keeps no secret.** It is one JSON object per line in `gateway.requests.jsonl` beside the job logs, and it holds no header and no body; a query parameter named like a secret - `token`, `access_token`, `api_key`, `password`, `session` and the like - is written as `token=[redacted]`. The file is as safe to hand over as the [journal](/turnout/concepts/journal/), and it outlives the gateway: `requests`, [`turnout report`](/turnout/reference/report/) and the [MCP server](/turnout/reference/mcp/) read it with the gateway stopped. At 2 MiB it rotates to `gateway.requests.jsonl.1`, one generation kept - the last twenty thousand requests or so.
+
+### A HAR for a bug report
+
+`--har` writes what a backend developer opens in a browser's network panel: the request that failed, its headers and body, and what the stand said back - taken where the traffic really is, between the app and its stand, with the stand's own cookies on it. The running gateway keeps the latest 200 exchanges whole in its memory (bodies up to 1 MiB each, 16 MiB together) and nowhere else, so a HAR needs a running gateway and holds only what it carried since it started. The filters are the listing's: what you listed is what you export.
+
+```bash
+turnout gateway requests web --failed -n 1 --har order-500.har
+```
+
+The file is **sanitized** on its way out of the gateway, as Chrome sanitizes its own export and a step further:
+
+- cookies keep their names and lose their values, in `Cookie` and in `Set-Cookie` (whose attributes stay);
+- `Authorization`, and every header, query parameter and JSON or form field whose name has a secret word in it, keeps its name and gets `[redacted]` for a value;
+- a value taken out once is taken out everywhere in the file - a stand that echoes its session cookie in a body, a token one answer hands out and the next request sends under another name;
+- a body the rule cannot read through is left out, with a comment saying why: one compressed with anything but gzip or deflate, a multipart upload, JSON cut off at the 1 MiB limit.
+
+Read the file before you send it all the same: a secret under an innocent name in a plain-text body is still a secret.
 
 ## The front door
 
