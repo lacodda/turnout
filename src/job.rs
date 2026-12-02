@@ -299,6 +299,12 @@ fn open_log(path: &Path) -> Result<std::fs::File> {
     std::fs::File::create(path).with_context(|| format!("cannot write {}", path.display()))
 }
 
+/// What `cmd.exe` is given to run a command line from the catalog.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn cmd_line(line: &str) -> String {
+    format!("/S /C \"{line}\"")
+}
+
 /// What a job runs.
 pub enum Program<'a> {
     /// A command line from the app's catalog, through the platform shell.
@@ -312,8 +318,14 @@ impl Program<'_> {
         Ok(match self {
             #[cfg(windows)]
             Program::Shell(line) => {
+                use std::os::windows::process::CommandExt;
                 let mut command = Command::new("cmd");
-                command.args(["/C", line]);
+                // Handed over as written. As an argument, the line was quoted
+                // whole and its own quotes escaped with backslashes - which
+                // cmd.exe does not read, so `python -c "print(1 + 1)"` arrived
+                // cut at its first quote. `/S` takes everything between the
+                // first quote and the last as the command line, unchanged.
+                command.raw_arg(cmd_line(line));
                 command
             }
             #[cfg(not(windows))]
@@ -725,6 +737,23 @@ pub(crate) fn strip_ansi(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command line with quotes of its own reaches the shell as written -
+    /// a `turnout.json` written on Linux runs the same on Windows. Under the
+    /// old quoting `cmd.exe` was handed `echo \"a b\"` and wrote the
+    /// backslashes into the file.
+    #[test]
+    fn a_command_line_with_quotes_runs_as_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = r#"echo "a b" > out.txt"#;
+        let mut command = Program::Shell(line).command().unwrap();
+        let status = command.current_dir(dir.path()).status().unwrap();
+        assert!(status.success(), "{line}: {status}");
+        let written = std::fs::read_to_string(dir.path().join("out.txt")).unwrap();
+        let expected = if cfg!(windows) { r#""a b""# } else { "a b" };
+        assert_eq!(written.trim(), expected);
+        assert_eq!(cmd_line(r#"python -c "print(1 + 1)""#), r#"/S /C "python -c "print(1 + 1)"""#);
+    }
 
     /// The three shapes the detector promises to know, and the chatter that
     /// must not be mistaken for a server coming up.
