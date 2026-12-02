@@ -23,6 +23,11 @@ use crate::model::{App, Credential, Group, Server, Target};
 
 /// Bumped when the shape below changes in a way an older turnout cannot read.
 ///
+/// 7 since v1.5.0: an app can be described by its project's `turnout.json`,
+/// and travels as the catalog keeps it - without what the file says. An
+/// older turnout would import it as an app with no commands, no dist and no
+/// variable.
+///
 /// 6 since v1.2.0: an app can have variables on a stand (`turnout env`), and
 /// a target can name the file a deploy writes them into. An older turnout
 /// would import the target without the file and deploy a stand that then
@@ -40,7 +45,7 @@ use crate::model::{App, Credential, Group, Server, Target};
 ///
 /// 3 since v0.11.0: the deploy target is a named entity of its own, and the
 /// server no longer carries the app-to-path map a v0.10 turnout would look for.
-const FORMAT_VERSION: u32 = 6;
+const FORMAT_VERSION: u32 = 7;
 
 /// Argon2id parameters. Deliberately above the crate defaults: this guards a
 /// file that can be copied and attacked offline for as long as an attacker

@@ -527,6 +527,8 @@ mod tests {
             env_file: None,
             dev_port: None,
             servers: Vec::new(),
+            described: false,
+            description: None,
         }
     }
 

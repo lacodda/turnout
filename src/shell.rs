@@ -335,6 +335,19 @@ impl Dialect {
         format!("{first} && {second}")
     }
 
+    /// `command` with the variable `name` set to `value` for everything it runs.
+    ///
+    /// Exported in front of the command rather than written into a file: the
+    /// variable is this run's, and the command line is the one place both a
+    /// detached restart and a health command go through. `value` is a word
+    /// turnout makes (a port), never something a user typed.
+    pub fn with_variable(&self, name: &str, value: &str, command: &str) -> String {
+        match self {
+            Dialect::Posix => format!("export {name}={} && {command}", self.quote(value)),
+            Dialect::Windows => format!("set \"{name}={value}\" && {command}"),
+        }
+    }
+
     /// Run `command` with `dir` as the working directory.
     ///
     /// A path's post-write command is defined as "what to do after writing to

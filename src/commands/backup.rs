@@ -173,7 +173,7 @@ pub fn restore(target_name: Option<String>, overrides: remote::Overrides, from: 
         let mut session = session;
         let connect = || remote::connect(&target.server, &target.credential);
         let step = Step::start(format!("Running: {restart}"));
-        let output = remote::restart(&mut session, dialect, &target.path, restart, &connect, |line| {
+        let output = remote::restart(&mut session, dialect, &target.path, restart, target.stand_port, &connect, |line| {
             step.update(format!("Running: {restart} · {line}"))
         })?;
         step.done(format!("Restarted: {restart}"));

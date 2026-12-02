@@ -475,6 +475,9 @@ fn app_checks(app: &App, catalogs: &Catalogs, gateway: &GatewayState, tools: &To
                 .fix(format!("turnout app edit {} --path DIR", app.name)),
         );
     }
+    if app.described {
+        checks.push(description_check(app));
+    }
     if let Some(port) = app.dev_port {
         checks.push(dev_port_check(app, port));
     }
@@ -485,6 +488,27 @@ fn app_checks(app: &App, catalogs: &Catalogs, gateway: &GatewayState, tools: &To
         checks.extend(env_file_checks(app));
     }
     checks
+}
+
+/// Whether the turnout.json that describes the app reads, and says what the
+/// catalog has room for: a variable named after a `git pull` needs a gateway
+/// port this machine has not handed out yet.
+fn description_check(app: &App) -> CheckView {
+    let name = Some(app.name.as_str());
+    let file = crate::described::FILE;
+    if let Some(why) = app.unreadable() {
+        return CheckView::fail(APPS, "described", name, format!("{file} does not read: {why}")).fix(format!("fix {file} in {}", app.path));
+    }
+    match app.described_by() {
+        Some(described) if described.env_var.is_some() && app.gateway_port.is_none() => CheckView::warn(
+            APPS,
+            "described",
+            name,
+            format!("{file} names {}, and the app has no gateway port to carry in it", app.gateway_env_name()),
+        )
+        .fix(format!("turnout app add --path {}", app.path)),
+        _ => CheckView::ok(APPS, "described", name, format!("described by {file}")),
+    }
 }
 
 /// What a JavaScript project needs before any command of it runs.
@@ -1440,6 +1464,8 @@ mod tests {
             env_file: None,
             dev_port: Some(5100),
             servers: Vec::new(),
+            described: false,
+            description: None,
         }
     }
 

@@ -566,6 +566,9 @@ mod tests {
             dist: None,
             commands: BTreeMap::new(),
             servers: Vec::new(),
+            described: false,
+            unreadable: None,
+            stand: None,
         }
     }
 

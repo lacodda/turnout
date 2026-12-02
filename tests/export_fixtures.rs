@@ -108,8 +108,11 @@ fn nothing_is_lost(name: &str, old: &Value, new: &Value) {
 /// apps could share one. This build gives every app a port of its own
 /// (schema 4), and an import must not bring back what the migration took away.
 fn every_app_has_a_gateway_port_of_its_own(name: &str, new: &Value) {
+    // An app its project's turnout.json describes has one when the file names
+    // the variable it reads, and the file is not on this machine to say.
     let ports: Vec<u64> = by_name(new, "apps")
         .iter()
+        .filter(|(_, fields)| fields["described"] != true)
         .map(|(app, fields)| {
             fields["gateway_port"]
                 .as_u64()

@@ -37,6 +37,19 @@ pub struct Resolved {
     /// The file on the stand this deploy writes the app's variables into,
     /// when the target names one - where it is on the server.
     pub env_file: Option<String>,
+    /// The port of the stand the app's turnout.json describes: every command
+    /// run there for the app gets it as `STAND_PORT`.
+    pub stand_port: Option<u16>,
+}
+
+/// `command` as it runs on an app's stand: with the stand's port in
+/// [`crate::described::PORT_VARIABLE`] when the app's turnout.json describes
+/// one, as it is otherwise.
+pub fn on_stand(dialect: Dialect, stand_port: Option<u16>, command: &str) -> String {
+    match stand_port {
+        Some(port) => dialect.with_variable(crate::described::PORT_VARIABLE, &port.to_string(), command),
+        None => command.to_string(),
+    }
 }
 
 impl Resolved {
@@ -54,6 +67,9 @@ pub struct Host {
     /// The target's deploy directory, when the name was a target (or an app
     /// with one); a plain server has none and the login lands in its home.
     pub dir: Option<String>,
+    /// The port of the app's stand when the name was a target of an app whose
+    /// turnout.json describes one: a command run there gets it too.
+    pub stand_port: Option<u16>,
 }
 
 impl Host {
@@ -89,6 +105,7 @@ pub fn resolve_host(name: Option<String>, credential: Option<String>) -> Result<
         server: resolved.server,
         credential: resolved.credential,
         dir: Some(resolved.path.dir),
+        stand_port: resolved.stand_port,
     })
 }
 
@@ -112,6 +129,7 @@ pub fn resolve_machine(name: &str, credential: Option<String>) -> Result<Option<
             server: resolved.server,
             credential: resolved.credential,
             dir: Some(resolved.path.dir),
+            stand_port: resolved.stand_port,
         }));
     }
     let Some(server) = store::load_servers()?.into_iter().find(|s| s.name == name) else {
@@ -124,7 +142,12 @@ pub fn resolve_machine(name: &str, credential: Option<String>) -> Result<Option<
         .into_iter()
         .find(|c| c.name == credential_name)
         .ok_or_else(|| anyhow::anyhow!("no credential named '{credential_name}' - see `turnout credential list`"))?;
-    Ok(Some(Host { server, credential, dir: None }))
+    Ok(Some(Host {
+        server,
+        credential,
+        dir: None,
+        stand_port: None,
+    }))
 }
 
 /// What a caller may override for a single command.
@@ -211,30 +234,35 @@ fn from_target(target: crate::model::Target, overrides: Overrides) -> Result<Res
         .find(|c| c.name == credential_name)
         .ok_or_else(|| dangling(&target.name, "credential", &credential_name, "turnout credential list"))?;
     let path_name = overrides.path.unwrap_or_else(|| target.path.clone());
-    let path = store::load_paths()?
+    let mut path = store::load_paths()?
         .into_iter()
         .find(|p| p.name == path_name)
         .ok_or_else(|| dangling(&target.name, "path", &path_name, "turnout path list"))?;
     check_deploy_dir(&path)?;
+    app.ensure_readable()?;
+    let stand = app.stand().cloned();
+    // What the app's turnout.json says of its stand fills what the catalog
+    // leaves empty: a path with no restart of its own runs the file's.
+    if path.restart.is_none() {
+        path.restart = stand.as_ref().map(|stand| stand.restart.clone());
+    }
     // The address and the check describe the stand - the server and the
     // directory. Another login reaches the same stand, so they stay; another
     // server or directory is a different stand, and checking it against this
     // target's address would roll back a deploy for somebody else's outage.
     let same_stand = server.name == target.server && path.name == target.path;
-    let unchecked = match &target.health {
+    let own_address = target.address(&server, stand.as_ref());
+    let own_health = target.health_check(stand.as_ref());
+    let unchecked = match &own_health {
         Some(health) if !same_stand => Some(format!(
             "this run lands somewhere else than target '{}' does, so its health check ({}) is not asked",
             target.name,
-            health.describe(&target.url.clone().unwrap_or_else(|| server.url.clone()))
+            health.describe(&own_address)
         )),
         _ => None,
     };
     let (address, health, keep_backups) = if same_stand {
-        (
-            target.address(&server),
-            target.health.clone(),
-            target.keep_backups.unwrap_or(DEFAULT_KEEP_BACKUPS),
-        )
+        (own_address, own_health, target.keep_backups.unwrap_or(DEFAULT_KEEP_BACKUPS))
     } else {
         (server.url.clone(), None, DEFAULT_KEEP_BACKUPS)
     };
@@ -259,6 +287,7 @@ fn from_target(target: crate::model::Target, overrides: Overrides) -> Result<Res
         health,
         unchecked,
         keep_backups,
+        stand_port: stand.map(|stand| stand.port),
     })
 }
 
@@ -311,14 +340,20 @@ fn assemble(app: App, server_name: String, overrides: Overrides) -> Result<Resol
             crate::pick::path(&paths, "Deploy into which path")?
         }
     };
-    let path = paths
+    let mut path = paths
         .into_iter()
         .find(|p| p.name == path_name)
         .ok_or_else(|| anyhow::anyhow!("no path named '{path_name}' - see `turnout path list`"))?;
     check_deploy_dir(&path)?;
+    app.ensure_readable()?;
+    let stand = app.stand().cloned();
+    if path.restart.is_none() {
+        path.restart = stand.as_ref().map(|stand| stand.restart.clone());
+    }
 
     Ok(Resolved {
-        address: server.url.clone(),
+        address: stand.as_ref().map_or_else(|| server.url.clone(), |stand| stand.address(&server)),
+        stand_port: stand.map(|stand| stand.port),
         app,
         server,
         credential,
@@ -759,11 +794,12 @@ pub fn restart(
     dialect: Dialect,
     path: &crate::model::Path,
     restart: &str,
+    stand_port: Option<u16>,
     connect: &dyn Fn() -> Result<Session>,
     progress: impl FnMut(&str),
 ) -> Result<String> {
     check_quotable(dialect, &[&path.dir])?;
-    crate::detached::run(session, dialect, &path.dir, restart, connect, progress)
+    crate::detached::run(session, dialect, &path.dir, &on_stand(dialect, stand_port, restart), connect, progress)
 }
 
 /// Why the backup was refused and the one command that unblocks it.

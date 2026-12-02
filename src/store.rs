@@ -154,12 +154,18 @@ fn save_catalog<T: Serialize>(file: &str, items: &[T]) -> Result<()> {
     Ok(())
 }
 
+/// Every app, with what its project's turnout.json says put on it.
 pub fn load_apps() -> Result<Vec<App>> {
-    load_catalog(APPS_FILE)
+    let mut apps: Vec<App> = load_catalog(APPS_FILE)?;
+    apps.iter_mut().for_each(crate::described::apply);
+    Ok(apps)
 }
 
+/// Write the apps back, keeping of each only what its turnout.json does not
+/// say: a copy of the file's part would be a second truth.
 pub fn save_apps(apps: &[App]) -> Result<()> {
-    save_catalog(APPS_FILE, apps)
+    let kept: Vec<App> = apps.iter().map(crate::described::catalog_part).collect();
+    save_catalog(APPS_FILE, &kept)
 }
 
 pub fn load_servers() -> Result<Vec<Server>> {

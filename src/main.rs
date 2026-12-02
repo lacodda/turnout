@@ -5,6 +5,7 @@ mod cli;
 mod clipboard;
 mod commands;
 mod control;
+mod described;
 mod detached;
 mod detect;
 mod envfile;

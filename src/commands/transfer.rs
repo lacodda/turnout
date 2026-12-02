@@ -11,7 +11,9 @@ use crate::portable::{self, Snapshot};
 use crate::{envset, pick, secrets, store};
 
 pub fn export(path: Option<PathBuf>, with_secrets: bool) -> Result<()> {
-    let apps = store::load_apps()?;
+    // An app described by its turnout.json travels as the catalog keeps it:
+    // the file goes with the project, not with the catalog.
+    let apps: Vec<App> = store::load_apps()?.iter().map(crate::described::catalog_part).collect();
     let servers = store::load_servers()?;
     let credentials = store::load_credentials()?;
     let remote_paths = store::load_paths()?;
@@ -131,6 +133,9 @@ pub fn import(path: PathBuf, force: bool) -> Result<()> {
         |app| admit_app(app, &groups, &servers),
         |_| Ok(()),
     )?;
+    // A described app arrives as the catalog kept it; its project's file,
+    // where this machine has it, says the rest - whether it has a gateway port.
+    apps.iter_mut().filter(|app| arrived.contains(&app.name)).for_each(crate::described::apply);
     report.ports = crate::front::settle_arrivals(&mut apps, &arrived);
     if !arrived.is_empty() {
         store::save_apps(&apps)?;
@@ -515,6 +520,8 @@ mod tests {
             env_file: None,
             dev_port: None,
             servers: Vec::new(),
+            described: false,
+            description: None,
         }
     }
 

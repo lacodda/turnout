@@ -34,6 +34,15 @@ pub struct App {
     /// Names of servers this app is allowed to use.
     #[serde(default)]
     pub servers: Vec<String>,
+    /// The project describes itself in its own `turnout.json`, which is read
+    /// every time the catalog is (schema 9, v1.5.0): the fields above that it
+    /// names are not kept here, only what the file cannot know - see
+    /// [`crate::described`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub described: bool,
+    /// What that file came to when the catalog was read; never stored.
+    #[serde(skip)]
+    pub description: Option<crate::described::Description>,
 }
 
 /// The variable an app gets when it names none.
@@ -278,10 +287,20 @@ pub struct Target {
 }
 
 impl Target {
-    /// Where the deployed app answers: the target's own address, or the
-    /// server's.
-    pub fn address(&self, server: &Server) -> String {
-        self.url.clone().unwrap_or_else(|| server.url.clone())
+    /// Where the deployed app answers: the target's own address, else where
+    /// the stand its app's turnout.json describes answers on this server,
+    /// else the server's.
+    pub fn address(&self, server: &Server, stand: Option<&crate::described::Stand>) -> String {
+        self.url
+            .clone()
+            .or_else(|| stand.map(|stand| stand.address(server)))
+            .unwrap_or_else(|| server.url.clone())
+    }
+
+    /// How a deploy proves it worked: the target's own check, else the one
+    /// its app's turnout.json asks of the stand.
+    pub fn health_check(&self, stand: Option<&crate::described::Stand>) -> Option<HealthCheck> {
+        self.health.clone().or_else(|| stand.and_then(crate::described::Stand::health_check))
     }
 }
 
@@ -426,7 +445,7 @@ fn default_ssh_port() -> u16 {
 ///
 /// Hand-written rather than pulled from a URL crate: the input is already
 /// validated by [`validate_url`], and this is the one field ever needed from it.
-fn url_host(url: &str) -> &str {
+pub(crate) fn url_host(url: &str) -> &str {
     let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
     // Strip anything that follows the authority, then userinfo, then the port.
     let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
@@ -853,9 +872,29 @@ mod tests {
             shell: None,
             credential: None,
         };
-        assert_eq!(target.address(&server), "https://api.example.com", "the server's, when it names none");
+        assert_eq!(target.address(&server, None), "https://api.example.com", "the server's, when it names none");
+        let stand: crate::described::Stand = serde_json::from_str(r#"{"port": 8100, "restart": "up", "health": "/up"}"#).unwrap();
+        assert_eq!(
+            target.address(&server, Some(&stand)),
+            "http://api.example.com:8100",
+            "the stand's, when its app describes one"
+        );
+        assert_eq!(target.health_check(Some(&stand)).unwrap().probe, Probe::Url("/up".into()));
         target.url = Some("https://admin.example.com".into());
-        assert_eq!(target.address(&server), "https://admin.example.com");
+        assert_eq!(
+            target.address(&server, Some(&stand)),
+            "https://admin.example.com",
+            "an address chosen by hand stays"
+        );
+        target.health = Some(HealthCheck {
+            probe: Probe::Command("true".into()),
+            wait: None,
+        });
+        assert_eq!(
+            target.health_check(Some(&stand)).unwrap().probe,
+            Probe::Command("true".into()),
+            "and so does a check"
+        );
     }
 
     /// The generated name joins two names the user already chose - that is what

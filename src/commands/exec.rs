@@ -78,6 +78,8 @@ pub fn run(command_name: &str, app_name: Option<String>, options: Options) -> Re
     let mut apps = store::load_apps()?;
     let index = {
         let app = resolve(&apps, app_name)?;
+        // A described app's commands are in its turnout.json.
+        app.ensure_readable()?;
         apps.iter().position(|a| a.name == app.name).expect("resolved from the same list")
     };
     // `dev` is where the app gets its port: fixed once, saved, and from then

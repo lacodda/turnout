@@ -18,7 +18,10 @@ pub fn run(name: Option<String>) -> Result<()> {
                 target.server
             )
         })?;
-        let address = target.address(&server);
+        // The stand the app's turnout.json describes answers on its own port.
+        let apps = store::load_apps()?;
+        let stand = apps.iter().find(|app| app.name == target.app).and_then(|app| app.stand());
+        let address = target.address(&server, stand);
         println!("Opening {address}");
         return front::open_in_browser(&address);
     }

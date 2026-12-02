@@ -297,6 +297,8 @@ mod tests {
             env_file: None,
             dev_port: None,
             servers: servers.iter().map(|s| s.to_string()).collect(),
+            described: false,
+            description: None,
         }
     }
 

@@ -297,13 +297,19 @@ pub struct TargetView {
     /// `show` is asked, and another name to look up is half an answer.
     /// `null` when the path is gone from the catalog.
     pub dir: Option<String>,
-    /// The target's own address; `null` when it answers at the server's URL.
+    /// The target's own address; `null` when it answers at the stand's or
+    /// the server's.
     pub url: Option<String>,
-    /// Where the deployed app answers - the target's address or the server's
-    /// URL; `null` when neither is known (the server is gone).
+    /// Where the deployed app answers - the target's address, the stand its
+    /// app's turnout.json describes on the server, or the server's URL;
+    /// `null` when none is known (the server is gone).
     pub address: Option<String>,
-    /// How a deploy proves it worked; `null` when it is not checked.
+    /// How a deploy proves it worked - the target's check or the one its
+    /// app's turnout.json asks; `null` when it is not checked.
     pub health: Option<HealthView>,
+    /// The stand the app's turnout.json describes: its port, and what fills
+    /// what the target and its path leave empty. `null` for an app with none.
+    pub stand: Option<StandView>,
     /// How many backups of its deploy directory the stand keeps - the
     /// default filled in.
     pub keep_backups: u32,
@@ -313,6 +319,20 @@ pub struct TargetView {
     /// Whether that number is the default rather than the target's own.
     #[serde(skip)]
     keeps_default: bool,
+}
+
+/// What a target takes from its app's turnout.json.
+#[derive(Serialize)]
+pub struct StandView {
+    /// The port the stand answers on; every command run there gets it as
+    /// `STAND_PORT`.
+    pub port: u16,
+    /// The restart a deploy runs, when the path names none of its own.
+    pub restart: Option<String>,
+    /// Whether the address is the stand's rather than the target's own.
+    pub address: bool,
+    /// Whether the health check is the file's rather than the target's own.
+    pub health: bool,
 }
 
 /// A health check as the views report it: every key always there, and the
@@ -347,21 +367,31 @@ impl From<HealthCheck> for HealthView {
 pub fn views() -> Result<Vec<TargetView>> {
     let paths = store::load_paths()?;
     let servers = store::load_servers()?;
+    let apps = store::load_apps()?;
     Ok(store::load_targets()?
         .into_iter()
-        .map(|target| TargetView {
-            dir: paths.iter().find(|p| p.name == target.path).map(|p| p.dir.clone()),
-            address: target
-                .url
-                .clone()
-                .or_else(|| servers.iter().find(|s| s.name == target.server).map(|s| s.url.clone())),
+        .map(|target| {
+            let path = paths.iter().find(|p| p.name == target.path);
+            let server = servers.iter().find(|s| s.name == target.server);
+            let stand = apps.iter().find(|app| app.name == target.app).and_then(|app| app.stand());
+            (target, path, server, stand)
+        })
+        .map(|(target, path, server, stand)| TargetView {
+            dir: path.map(|p| p.dir.clone()),
+            address: server.map(|server| target.address(server, stand)),
+            health: target.health_check(stand).map(HealthView::from),
+            stand: stand.map(|stand| StandView {
+                port: stand.port,
+                restart: path.filter(|p| p.restart.is_none()).map(|_| stand.restart.clone()),
+                address: target.url.is_none(),
+                health: target.health.is_none() && stand.health.is_some(),
+            }),
             name: target.name,
             app: target.app,
             server: target.server,
             credential: target.credential,
             path: target.path,
             url: target.url,
-            health: target.health.map(HealthView::from),
             keep_backups: target.keep_backups.unwrap_or(crate::remote::DEFAULT_KEEP_BACKUPS),
             keeps_default: target.keep_backups.is_none(),
             env_file: target.env_file,
@@ -402,13 +432,33 @@ fn show(name: &str, format: Format) -> Result<()> {
             },
             match (&target.url, &target.address) {
                 (Some(url), _) => format!("  Answers at: {url}"),
+                (None, Some(address)) if target.stand.is_some() => {
+                    format!("  Answers at: {address} (the stand's port, from {})", crate::described::FILE)
+                }
                 (None, Some(address)) => format!("  Answers at: {address} (the server's)"),
                 (None, None) => "  Answers at: unknown - the server is missing from the catalog".to_string(),
             },
+            match target
+                .stand
+                .as_ref()
+                .and_then(|stand| stand.restart.as_ref().map(|restart| (stand.port, restart)))
+            {
+                Some((port, restart)) => format!(
+                    "  Restart:    {restart} - with {}={port}, from {}",
+                    crate::described::PORT_VARIABLE,
+                    crate::described::FILE
+                ),
+                None => String::new(),
+            },
             match &target.health {
                 Some(view) => format!(
-                    "  Health:     {}, asked for up to {}s - a deploy that fails it is rolled back",
+                    "  Health:     {}{}, asked for up to {}s - a deploy that fails it is rolled back",
                     view.check.describe(target.address.as_deref().unwrap_or_default()),
+                    if target.stand.as_ref().is_some_and(|stand| stand.health) {
+                        format!(" (from {})", crate::described::FILE)
+                    } else {
+                        String::new()
+                    },
                     view.wait
                 ),
                 None => format!("  Health:     not checked - turnout target edit {} --health /health", target.name),
@@ -426,6 +476,9 @@ fn show(name: &str, format: Format) -> Result<()> {
                 None => format!("  Env file:   none written - turnout target edit {} --env-file .env", target.name),
             },
         ]
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
         .join("\n")
     })
 }

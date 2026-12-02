@@ -683,7 +683,7 @@ fn deploy_over_ssh(target: &Resolved, shipment: &Shipment, options: &Options, re
 
     let restarted = match &path.restart {
         Some(restart) => {
-            let result = run_restart(&mut session, dialect, path, restart, connect);
+            let result = run_restart(&mut session, dialect, path, restart, target.stand_port, connect);
             report.restart = Some(history::Restart::new(restart, &result));
             result.map(|_| ())
         }
@@ -1010,9 +1010,16 @@ fn back_up(session: &Session, dialect: Dialect, dir: &str, kept: Kept) -> Result
 
 /// Run the path's post-write command, with its newest line beside the
 /// spinner; returns what it printed.
-fn run_restart(session: &mut Session, dialect: Dialect, path: &crate::model::Path, restart: &str, connect: &dyn Fn() -> Result<Session>) -> Result<String> {
+fn run_restart(
+    session: &mut Session,
+    dialect: Dialect,
+    path: &crate::model::Path,
+    restart: &str,
+    stand_port: Option<u16>,
+    connect: &dyn Fn() -> Result<Session>,
+) -> Result<String> {
     let step = Step::start(format!("Running: {restart}"));
-    let output = remote::restart(session, dialect, path, restart, connect, |line| {
+    let output = remote::restart(session, dialect, path, restart, stand_port, connect, |line| {
         step.update(format!("Running: {restart} · {line}"))
     });
     let output = match output {
@@ -1055,7 +1062,7 @@ fn roll_back(
         progress::warn(&remote::not_removed_note(&path.dir, &left, "the backup's"));
     }
     if let Some(restart) = &path.restart {
-        run_restart(session, dialect, path, restart, connect)?;
+        run_restart(session, dialect, path, restart, target.stand_port, connect)?;
     }
     let Some(check) = &target.health else {
         return Ok("restored".to_string());
@@ -1084,7 +1091,7 @@ fn wait_healthy(check: &HealthCheck, target: &Resolved, remote: &impl Remote, di
     loop {
         let answer = match &check.probe {
             Probe::Url(url) => crate::health::ask(&crate::model::health_url(url, &target.address), target.server.accept_invalid_certs),
-            Probe::Command(command) => match remote.exec_bytes(&dialect.run_in(&target.path.dir, command)) {
+            Probe::Command(command) => match remote.exec_bytes(&dialect.run_in(&target.path.dir, &remote::on_stand(dialect, target.stand_port, command))) {
                 Ok(_) => Ok("exit 0".to_string()),
                 Err(err) => Err(last_words(&format!("{err:#}"))),
             },
@@ -1422,6 +1429,8 @@ mod tests {
                 env_file: None,
                 dev_port: None,
                 servers: Vec::new(),
+                described: false,
+                description: None,
             },
             server: crate::model::Server {
                 name: "stand".into(),
@@ -1449,6 +1458,7 @@ mod tests {
             health,
             unchecked: None,
             keep_backups: remote::DEFAULT_KEEP_BACKUPS,
+            stand_port: None,
             env_file: None,
         }
     }
@@ -1582,6 +1592,43 @@ mod tests {
         deploy_over_ssh(&target, &Shipment::of(&fixed), &options, &mut report, &connect).expect("a healthy deploy");
         assert_eq!(std::fs::read_to_string(site.join("index.html")).unwrap(), "v3");
         assert_eq!(backups(&site).len(), 1, "a rollback backup goes once the check passes: {:?}", backups(&site));
+    }
+
+    /// An app whose turnout.json describes a stand has its port handed to
+    /// every command run there: the restart, detached from the connection,
+    /// and a health command - the compose file publishes `${STAND_PORT}`.
+    #[test]
+    fn a_stand_s_commands_are_handed_its_port() {
+        let stand = crate::ssh::tests::Stand::spawn_shell();
+        let connect = || Ok(stand.session());
+        let server = tempfile::tempdir().unwrap();
+        let site = server.path().join("site");
+        let (restart, probe) = if cfg!(windows) {
+            ("set STAND_PORT> port.txt", "set STAND_PORT | findstr /x STAND_PORT=8100")
+        } else {
+            ("echo \"$STAND_PORT\" > port.txt", "test \"$STAND_PORT\" = 8100")
+        };
+        let check = HealthCheck {
+            probe: Probe::Command(probe.into()),
+            wait: Some(1),
+        };
+        let mut target = a_target(&site.display().to_string(), Some(restart), Some(check), "http://127.0.0.1:1");
+        target.stand_port = Some(8100);
+        let options = Options {
+            backup: false,
+            clear: false,
+            no_archive: false,
+        };
+        let (_build, build) = a_build(&[("index.html", "v1")]);
+        let mut report = Report::default();
+        deploy_over_ssh(&target, &Shipment::of(&build), &options, &mut report, &connect).expect("the check sees the port");
+        let written = std::fs::read_to_string(site.join("port.txt")).unwrap();
+        assert!(written.contains("8100"), "the restart sees the port: {written:?}");
+        assert_eq!(
+            report.restart.as_ref().map(|r| r.command.as_str()),
+            Some(restart),
+            "the record keeps the command as written"
+        );
     }
 
     /// A first deploy that fails its check has nothing to go back to, and

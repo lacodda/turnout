@@ -359,6 +359,7 @@ mod tests {
                 key: None,
             },
             dir: dir.map(str::to_string),
+            stand_port: None,
         }
     }
 

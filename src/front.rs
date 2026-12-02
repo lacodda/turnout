@@ -321,7 +321,11 @@ pub fn settle_arrivals(apps: &mut [App], arriving: &[String]) -> Vec<String> {
         let clash = apps[index]
             .gateway_port
             .and_then(|port| holder(port, apps, &settled).map(|other| (port, other)));
-        if apps[index].gateway_port.is_none() || clash.is_some() {
+        // An app its turnout.json describes has a gateway port when the file
+        // names the variable it reads - and only then; one whose file is not
+        // here to say keeps what it brought.
+        let wants_port = !apps[index].described || apps[index].described_by().is_some_and(|d| d.env_var.is_some());
+        if wants_port && (apps[index].gateway_port.is_none() || clash.is_some()) {
             let name = apps[index].name.clone();
             match free_gateway_port(apps) {
                 Some(port) => {
@@ -517,6 +521,8 @@ mod tests {
             env_file: None,
             dev_port,
             servers: Vec::new(),
+            described: false,
+            description: None,
         }
     }
 

@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use crate::cli::{AppCommand, Format};
 use crate::commands::app_wizard;
+use crate::described::{self, Described};
 use crate::detect;
 use crate::model::{App, Server, validate_name};
 use crate::{output, pick, store};
@@ -74,6 +75,17 @@ fn add(
     overrides: Vec<String>,
     servers: Vec<String>,
 ) -> Result<()> {
+    if let Some((dir, described)) = described_project(name.as_deref(), path.as_deref())? {
+        let flags = described::Flags {
+            port,
+            env_var: env_var.as_deref(),
+            env_file: env_file.as_deref(),
+            dev_port,
+            dist: dist.as_deref(),
+            commands: &overrides,
+        };
+        return add_described(&dir, described, &flags, &servers);
+    }
     let mut apps = store::load_apps()?;
     let known = store::load_servers()?;
     let wizard = name.is_none() || path.is_none();
@@ -107,6 +119,8 @@ fn add(
         env_file: None,
         dev_port: None,
         servers: Vec::new(),
+        described: false,
+        description: None,
     };
 
     // The gateway port is settled before anything asks for it: the form's
@@ -198,6 +212,186 @@ fn add(
     Ok(())
 }
 
+/// The project being added and what its turnout.json says, when it has one.
+///
+/// The directory is `--path`, or the current one when no name is given - the
+/// whole of `turnout app add` in a clone. A name that is not the file's,
+/// with no `--path`, is another app being added from here: the form takes it,
+/// and its first question refuses this directory if it is the one answered.
+fn described_project(name: Option<&str>, path: Option<&Path>) -> Result<Option<(PathBuf, Described)>> {
+    let dir = match path {
+        Some(path) => crate::utils::project_dir(path)?,
+        None => crate::utils::project_dir(&std::env::current_dir()?)?,
+    };
+    let read = described::read(&dir);
+    if path.is_none() && name.is_some() {
+        // Whether the name is the file's is only known once it reads.
+        return Ok(read.ok().flatten().filter(|d| Some(d.name.as_str()) == name).map(|d| (dir, d)));
+    }
+    let Some(described) = read? else { return Ok(None) };
+    if let Some(name) = name.filter(|name| *name != described.name) {
+        bail!(
+            "{} names the app '{}', not '{name}' - leave the name out, or change it in the file",
+            dir.join(described::FILE).display(),
+            described.name
+        );
+    }
+    Ok(Some((dir, described)))
+}
+
+/// `app add` for a project that describes itself: nothing asked, the file
+/// read as it is. Run again - after a `git pull`, or over an app added by
+/// hand before the file existed - it brings the entry in line with the file
+/// instead of refusing a name that is already there.
+fn add_described(dir: &Path, described: Described, flags: &described::Flags, servers: &[String]) -> Result<()> {
+    described::refuse_flags(&described, flags)?;
+    let mut apps = store::load_apps()?;
+    let known = store::load_servers()?;
+    let name = described.name.clone();
+    let path = dir.display().to_string();
+    let index = match apps.iter().position(|a| a.name == name) {
+        Some(index) if same_dir(&apps[index].path, dir) => Some(index),
+        Some(index) => bail!(
+            "turnout already has an app called '{name}', at {} - `turnout app edit {name} --path {path}` moves it here, \
+             or `turnout app remove {name}` frees the name",
+            apps[index].path
+        ),
+        None => None,
+    };
+    if index.is_none() {
+        if let Some(other) = apps.iter().find(|a| a.described && same_dir(&a.path, dir)) {
+            bail!(
+                "the project at {path} is in the catalog as '{}' already - put that name back in {}, \
+                 or `turnout app remove {}` first",
+                other.name,
+                described::FILE,
+                other.name
+            );
+        }
+        if store::load_groups()?.iter().any(|g| g.name == name) {
+            bail!("a group named '{name}' already exists - app names must not clash with group names");
+        }
+    }
+    let others: Vec<App> = apps.iter().filter(|a| a.name != name).cloned().collect();
+    let mut app = match index {
+        Some(index) => apps[index].clone(),
+        None => App {
+            name: name.clone(),
+            path: path.clone(),
+            commands: BTreeMap::new(),
+            dist_dir: None,
+            gateway_port: None,
+            gateway_env: None,
+            env_file: None,
+            dev_port: None,
+            servers: Vec::new(),
+            described: false,
+            description: None,
+        },
+    };
+    let adopted = index.is_some() && !app.described;
+    // The machine's part: the gateway port's number, a dev port the file
+    // leaves to it, commands of its own, the servers it may use.
+    let file_dev_port = described.dev_port;
+    let dev_port = file_dev_port
+        .or(flags.dev_port.filter(|p| *p != 0))
+        .or(app.dev_port.filter(|_| flags.dev_port != Some(0)));
+    if let Some(port) = dev_port {
+        crate::front::ensure_port_is_free(&others, port, &name)?;
+    }
+    let mut assigned = None;
+    let gateway_port = match (&described.env_var, flags.port) {
+        (None, _) => None,
+        (Some(_), Some(port)) => {
+            crate::front::ensure_port_is_free(&others, port, &name)?;
+            Some(port)
+        }
+        (Some(_), None) if app.gateway_port.is_some() => app.gateway_port,
+        (Some(_), None) => {
+            let mut holders = others.clone();
+            holders.push(App { dev_port, ..app.clone() });
+            assigned = assign_gateway_port(&holders, &name)?;
+            assigned
+        }
+    };
+    crate::front::ensure_own_ports_differ(&name, gateway_port, dev_port)?;
+    app.gateway_port = gateway_port;
+    app.dev_port = if file_dev_port.is_some() { None } else { dev_port };
+    apply_overrides(&mut app.commands, flags.commands)?;
+    AllowList {
+        add: servers,
+        ..AllowList::default()
+    }
+    .apply(&mut app, &known)?;
+    app.described = true;
+    app.description = None;
+    described::apply(&mut app);
+    app.ensure_readable()?;
+
+    match index {
+        Some(index) => apps[index] = app.clone(),
+        None => {
+            apps.push(app.clone());
+            apps.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+    }
+    store::save_apps(&apps)?;
+    let summary = described_summary(&described);
+    match index {
+        None => {
+            crate::journal::record("app.add", Some(&name), None, None);
+            println!("App '{name}' added, as {} describes it: {summary}.", described::FILE);
+        }
+        Some(_) if adopted => {
+            crate::journal::record("app.edit", Some(&name), None, None);
+            println!(
+                "App '{name}' is described by its {} now: {summary}. What the file names replaces what the catalog held.",
+                described::FILE
+            );
+        }
+        Some(_) => println!("App '{name}' is in the catalog already, as {} describes it: {summary}.", described::FILE),
+    }
+    if let Some(port) = assigned {
+        println!("Gave it gateway port {port}: the file names {}.", app.gateway_env_name());
+    }
+    report_env_file(&app);
+    Ok(())
+}
+
+/// What a project's file decides, in a line.
+fn described_summary(described: &Described) -> String {
+    let mut parts = Vec::new();
+    parts.push(match described.commands.len() {
+        0 => "no commands".to_string(),
+        _ => format!("commands {}", described.commands.keys().cloned().collect::<Vec<_>>().join(", ")),
+    });
+    if let Some(dist) = &described.dist {
+        parts.push(format!("dist {dist}"));
+    }
+    parts.push(match &described.env_var {
+        Some(var) => format!("the gateway's address in {var}"),
+        None => "no gateway port".to_string(),
+    });
+    if let Some(port) = described.dev_port {
+        parts.push(format!("dev port {port}"));
+    }
+    if let Some(stand) = &described.stand {
+        parts.push(format!("a stand on port {}", stand.port));
+    }
+    parts.join(", ")
+}
+
+/// Whether two paths are one directory, as the catalog writes them.
+fn same_dir(a: impl AsRef<Path>, b: impl AsRef<Path>) -> bool {
+    let resolve = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (a, b) = (resolve(a.as_ref()), resolve(b.as_ref()));
+    if cfg!(windows) {
+        a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
 /// An app as `app list`, `app show` and `status` report it.
 #[derive(Serialize)]
 pub struct AppView {
@@ -222,6 +416,13 @@ pub struct AppView {
     pub commands: BTreeMap<String, String>,
     /// The servers the app may use; empty means any.
     pub servers: Vec<String>,
+    /// The project describes itself in its turnout.json, and what it names
+    /// above is read from there.
+    pub described: bool,
+    /// Why that file could not be read, when it could not.
+    pub unreadable: Option<String>,
+    /// The stand the file describes: what a target of the app runs and asks.
+    pub stand: Option<described::Stand>,
 }
 
 impl AppView {
@@ -241,6 +442,9 @@ impl AppView {
             dist: app.dist_dir.clone(),
             commands: app.commands.clone(),
             servers: app.servers.clone(),
+            described: app.described,
+            unreadable: app.unreadable().map(str::to_string),
+            stand: app.stand().cloned(),
         }
     }
 }
@@ -287,6 +491,15 @@ fn show(name: &str, format: Format) -> Result<()> {
         if !app.path_exists {
             lines.push("            (warning: directory no longer exists)".to_string());
         }
+        if app.described {
+            lines.push(match &app.unreadable {
+                Some(why) => format!("  File:     {} does not read - {why}", described::FILE),
+                None => format!(
+                    "  File:     {} describes the app - its commands, dist, variable and stand are read from there",
+                    described::FILE
+                ),
+            });
+        }
         lines.push(match &app.server {
             Some(server) => format!("  Server:   {server}"),
             None => format!("  Server:   none - bind one with `turnout use {} SERVER`", app.name),
@@ -310,6 +523,13 @@ fn show(name: &str, format: Format) -> Result<()> {
         } else {
             lines.push("  Commands:".to_string());
             lines.push(commands_text(&app.commands).trim_end().to_string());
+        }
+        if let Some(stand) = &app.stand {
+            let health = stand.health.as_deref().map(|path| format!(", asked {path}")).unwrap_or_default();
+            lines.push(format!(
+                "  Stand:    port {}{health}, put to work with `{}` - a target puts it on a server",
+                stand.port, stand.restart
+            ));
         }
         // An empty allow-list forbids nothing: `use` takes any server.
         lines.push(if app.servers.is_empty() {
@@ -350,12 +570,61 @@ fn edit(
     let others: Vec<App> = apps.iter().filter(|a| a.name != name).cloned().collect();
     let mut app = apps[index].clone();
 
+    // What a described app's file says is edited in the file; the flags have
+    // the machine's part. A move takes the app to another clone of the same
+    // project, which has to describe it the same way.
+    let file = if app.described {
+        let described = match &path {
+            Some(path) => {
+                let dir = crate::utils::project_dir(path)?;
+                match described::read(&dir)? {
+                    Some(described) if described.name == name => described,
+                    Some(described) => bail!(
+                        "{} names the app '{}', not '{name}' - an app described by its file moves to another clone of the same project",
+                        dir.join(described::FILE).display(),
+                        described.name
+                    ),
+                    None => bail!(
+                        "'{name}' is described by {}, and {} has none - `turnout app remove {name}` and add it again to describe it by hand",
+                        described::FILE,
+                        dir.display()
+                    ),
+                }
+            }
+            None => {
+                app.ensure_readable()?;
+                app.described_by().expect("a described app that reads").clone()
+            }
+        };
+        let flags = described::Flags {
+            port,
+            env_var: env_var.as_deref(),
+            env_file: env_file.as_deref(),
+            dev_port,
+            dist: dist.as_deref(),
+            commands: &overrides,
+        };
+        described::refuse_flags(&described, &flags)?;
+        Some(described)
+    } else {
+        None
+    };
+
     if no_flags {
         pick::ensure_interactive("nothing to change: pass flags to edit non-interactively")?;
         let around = app_wizard::Surroundings { others, known, adding: false };
-        app_wizard::walk(&mut app, &around)?;
+        match &file {
+            Some(described) => app_wizard::walk_described(&mut app, described, &around)?,
+            None => app_wizard::walk(&mut app, &around)?,
+        }
     } else {
         apply_flags(&mut app, &others, &known, path, port, env_var, env_file, dev_port, dist, &overrides, allow)?;
+    }
+    if app.described {
+        // Read again from where the app is now.
+        app.description = None;
+        described::apply(&mut app);
+        app.ensure_readable()?;
     }
     let before = std::mem::replace(&mut apps[index], app);
     store::save_apps(&apps)?;
@@ -605,7 +874,7 @@ fn report_forgotten_env_file(app: &App) {
 }
 
 /// A variable name a shell and a dotenv parser both accept.
-pub(super) fn validate_env_name(name: String) -> Result<String> {
+pub(crate) fn validate_env_name(name: String) -> Result<String> {
     let name = name.trim().to_string();
     let valid = !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !valid {
@@ -615,7 +884,7 @@ pub(super) fn validate_env_name(name: String) -> Result<String> {
 }
 
 /// A dotenv file name inside the project: no directories, no absolute paths.
-pub(super) fn validate_env_file(file: String) -> Result<String> {
+pub(crate) fn validate_env_file(file: String) -> Result<String> {
     let file = file.trim().to_string();
     if file.is_empty() || file.contains(['/', '\\']) {
         bail!("'{file}' is not a file name in the project directory - pass a bare name such as .env.development.local");

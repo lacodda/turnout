@@ -93,6 +93,17 @@ try {
     try { $first = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 7100); $first.Start() } catch { $api += "--port", "7100" } finally { if ($first) { $first.Stop() } }
     Invoke-Turnout "" $api
 
+    # `svc` describes itself in turnout.json (v1.5+): the export carries only
+    # what the catalog keeps of it - the path, the servers, a command of the
+    # machine's own - and none of what the file says.
+    if ($appHelp -match "turnout\.json") {
+        $svc = Join-Path $sandbox "svc"
+        New-Item -ItemType Directory -Force $svc | Out-Null
+        $described = '{"name": "svc", "commands": {"build": "make stand"}, "dist": "out", "stand": {"port": 8100, "restart": "docker compose up -d", "health": "/health"}}'
+        [IO.File]::WriteAllText((Join-Path $svc "turnout.json"), $described)
+        Invoke-Turnout "" @("app", "add", "--path", $svc, "--command", "logs=docker compose logs", "--server", "staging")
+    }
+
     Invoke-Turnout "" @("group", "add", "everything", "--app", "web", "--app", "api")
 
     $staging = @("target", "add", "web-staging", "--app", "web", "--server", "staging", "--path", "site")

@@ -21,7 +21,7 @@ pub fn run(name: Option<String>, credential: Option<String>, dir: Option<String>
         Some(dir) => {
             let dialect = remote::dialect(&session, &host.server)?;
             remote::check_quotable(dialect, &[dir])?;
-            dialect.run_in(dir, &command)
+            dialect.run_in(dir, &remote::on_stand(dialect, host.stand_port, &command))
         }
         None => command.clone(),
     };

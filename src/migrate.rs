@@ -30,6 +30,12 @@ use anyhow::{Context, Result, bail};
 
 /// The schema this build reads and writes.
 ///
+/// 9 since v1.5.0: an app can be described by its project's `turnout.json`,
+/// and the catalog then keeps only what the file cannot know - no commands
+/// the file names, no dist, no variable. Nothing is rewritten, but an older
+/// turnout would read such an app as one with none of them, and build,
+/// deploy and serve it as that.
+///
 /// 8 since v1.2.0: an app can have variables on a stand - their names in
 /// `env.json`, their values in the keyring - and a target can name the file a
 /// deploy writes them into. Nothing is rewritten, but an older turnout
@@ -59,7 +65,7 @@ use anyhow::{Context, Result, bail};
 /// 3 since v0.11.0: the deploy target is a named entity in `targets.json`, and
 /// the server's own `deploy` map - which held the app-to-path relationship - is
 /// gone (ADR 0013).
-pub const CURRENT_VERSION: u32 = 8;
+pub const CURRENT_VERSION: u32 = 9;
 
 /// The oldest schema a migration reads. Schema 1 is refused instead
 /// ([`refuse_schema_1`]), and `setup` is the way out of it.
@@ -124,6 +130,12 @@ const STEPS: &[Step] = &[
     Step {
         from: 7,
         describes: "apps can have variables on a stand, and a target can name the file a deploy writes them into - an older turnout will refuse these settings rather than drop it",
+        apply: nothing_to_rewrite,
+        rewrites: false,
+    },
+    Step {
+        from: 8,
+        describes: "an app can be described by its project's turnout.json - an older turnout will refuse these settings rather than read such an app without its commands",
         apply: nothing_to_rewrite,
         rewrites: false,
     },

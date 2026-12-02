@@ -89,6 +89,20 @@ pub fn walk(app: &mut App, around: &Surroundings) -> Result<()> {
     Ok(())
 }
 
+/// The form over an app its project's turnout.json describes: only what the
+/// file leaves to the machine - a dev port it does not pin, the servers.
+pub fn walk_described(app: &mut App, described: &crate::described::Described, around: &Surroundings) -> Result<()> {
+    eprintln!(
+        "'{}' describes itself in {}: its commands, dist, variable and stand are edited there.",
+        app.name,
+        crate::described::FILE
+    );
+    if described.dev_port.is_none() {
+        ask_dev_port(app, around)?;
+    }
+    ask_servers(app, around)
+}
+
 /// The field names the form covers; the gate reads this.
 #[cfg(test)]
 fn covered_fields() -> Vec<&'static str> {
@@ -103,6 +117,16 @@ fn ask_path(app: &mut App, around: &Surroundings) -> Result<()> {
     };
     let answer: String = Input::new().with_prompt("Project directory").default(default).interact_text()?;
     let path = crate::utils::project_dir(Path::new(&answer))?;
+    // A project that describes itself is added by reading the file, not by
+    // answering what it already says.
+    if around.adding && crate::described::read(&path)?.is_some() {
+        bail!(
+            "{} describes itself in {} - add it with `turnout app add --path {}`, which reads the file",
+            path.display(),
+            crate::described::FILE,
+            path.display()
+        );
+    }
     let moved = app.path != path.display().to_string();
     app.path = path.display().to_string();
     // A new app has no commands yet, and an app that just moved may be a
@@ -359,7 +383,10 @@ mod tests {
         // `gateway_port` turnout assigns itself when the app is registered
         // (v0.18.0) - asking for a number the user has no way to choose well
         // was the most awkward question in the form. `--port` still pins one.
-        let outside_the_form = ["name", "gateway_port"];
+        // `described` and `description` are the project's turnout.json: an app
+        // that has one is added by reading it, and the form never asks what
+        // the file already says (`walk_described`).
+        let outside_the_form = ["name", "gateway_port", "described", "description"];
         let covered = covered_fields();
         let missing: Vec<&str> = model_fields
             .iter()

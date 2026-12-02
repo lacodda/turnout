@@ -996,11 +996,11 @@ pub enum TargetCommand {
 
 #[derive(Subcommand)]
 pub enum AppCommand {
-    /// Add an app; missing details are asked interactively
+    /// Add an app: as its project's turnout.json describes it, or from flags and an interactive form
     Add {
-        /// App name (lowercase letters, digits, dashes)
+        /// App name (lowercase letters, digits, dashes); a project's turnout.json names it
         name: Option<String>,
-        /// Project directory
+        /// Project directory (default: the current one, when it holds a turnout.json and no name is given)
         #[arg(short, long)]
         path: Option<PathBuf>,
         /// Pin the app's gateway port (default: assigned from 7100-7199 when the app is added)
