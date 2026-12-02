@@ -20,6 +20,8 @@ A local product you work on.
 - the dev server's port, behind the app's own address `http://NAME.localhost`;
 - which servers the app is allowed to use, and which one is currently selected for development.
 
+A project can describe the first part itself, in a [`turnout.json`](/turnout/reference/turnout-json/) in its repository - its commands, build, variable and stand. The file is then read on every command, and the app in the catalog keeps only what is this machine's: where the clone is, the gateway port's number, the allowed servers.
+
 ## Server
 
 A machine, and how to reach it.

@@ -93,7 +93,7 @@ turnout target edit admin-prod --url https://admin.example.com
 turnout open admin-prod          # opens https://admin.example.com
 ```
 
-[`open`](/turnout/reference/open/), `deploy --open` and a health check given as a path all use it; a target without one uses its server's URL.
+[`open`](/turnout/reference/open/), `deploy --open` and a health check given as a path all use it; a target without one uses its server's URL - or, when its app's [`turnout.json`](/turnout/reference/turnout-json/#the-stand) describes a stand, `http://HOST:PORT`: the host of the server's URL and the stand's port. `show` says which.
 
 ## Health check
 
@@ -107,6 +107,8 @@ turnout target edit myapp-prod --health-wait 120                     # a slow st
 
 - **A URL** passes when it answers below 400 within the wait. Redirects are not followed, and a 404 fails it - a health address that is not there is a deploy that lost its routes. A self-signed certificate is accepted only when the server is marked `--insecure`.
 - **A command** runs on the server, in the deploy directory, the way a path's restart does; exit code 0 passes. Useful when the stand only listens on localhost, or when "it works" means something an HTTP answer cannot say.
+
+A target with no check of its own asks the `stand.health` path its app's [`turnout.json`](/turnout/reference/turnout-json/#the-stand) names, under the address above; the same file gives the restart to a path that has none. Nothing of it is copied into the target - a port changed in the file reaches the next deploy - and a check set here wins.
 
 A deploy that fails its check - or whose restart fails - is **rolled back**: see [Health check and rollback](/turnout/reference/deploy/#health-check-and-rollback).
 

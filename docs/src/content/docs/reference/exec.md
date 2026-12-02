@@ -16,7 +16,7 @@ Runs one command on a server and streams its output; the remote exit code become
 | `--credential` | `-C` | Log in with this credential instead of the target's or the server's |
 | `--dir` | `-d` | Run in this directory instead of the target's |
 
-Everything after `--` is the command, joined with spaces and handed to the server's shell as it is - turnout only prepends the `cd`, phrased in the shell that answers there (`cd /d` on a Windows server). Where the command is going, and as whom, is announced on stderr before dialing, so a refused connection still says where it was headed.
+Everything after `--` is the command, joined with spaces and handed to the server's shell as it is - turnout only prepends the `cd`, phrased in the shell that answers there (`cd /d` on a Windows server). On a target whose app's [`turnout.json`](/turnout/reference/turnout-json/#the-stand) describes a stand, the command also gets `STAND_PORT` - what the restart and a health command get there too. Where the command is going, and as whom, is announced on stderr before dialing, so a refused connection still says where it was headed.
 
 ```bash
 turnout exec web-prod -- ls -la                # in /srv/web

@@ -75,6 +75,7 @@ Recent
 ## What you get
 
 - **A dev gateway.** One address per app (`http://web.localhost`), ports assigned for you, redirects and WebSockets proxied, a session per app and stand. [Gateway](https://lacodda.github.io/turnout/concepts/gateway/)
+- **A project that describes itself.** A `turnout.json` in the repository holds its commands, build, API variable and stand; `turnout app add` in a clone asks nothing, and a colleague's change arrives with `git pull`. [turnout.json](https://lacodda.github.io/turnout/reference/turnout-json/)
 - **Servers, logins and paths, apart** - joined into named targets, so `turnout deploy web-prod` works from any directory. [Entities](https://lacodda.github.io/turnout/concepts/entities/)
 - **A deploy that checks itself.** Only the files that changed go, `--diff` before, a health check after and a rollback when it fails, a history of every deploy; Linux and Windows servers alike. [deploy](https://lacodda.github.io/turnout/reference/deploy/)
 - **A stand that keeps up by itself.** `turnout watch web-stage` deploys every change to the build in the background, with a notification for each. [watch](https://lacodda.github.io/turnout/reference/watch/)
@@ -117,7 +118,7 @@ Every way but `cargo install` also sets up the short alias `tn`. Archives for Wi
 
 ```bash
 turnout setup                  # first-run wizard: creates the data directory
-turnout app add                # register a project (a wizard over every field)
+turnout app add                # register a project: its turnout.json, or a wizard
 turnout server add             # register a stand
 turnout use                    # bind one to the other
 turnout gateway start          # route traffic through the gateway

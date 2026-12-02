@@ -11,6 +11,8 @@ turnout app <add|list|show|edit|remove> [...]
 
 An **app** is a local project: its path, its commands (`dev`, `build`, ...), its gateway port and the servers it is allowed to use. See [Entities](/turnout/concepts/entities/).
 
+A project that describes itself in a [`turnout.json`](/turnout/reference/turnout-json/) is added with `turnout app add` in its directory and nothing else: its commands, build, variable and stand are read from the file on every command, and the catalog keeps only what is this machine's.
+
 <!-- historical versions -->
 You are not asked for a port of either kind. Since v0.18.0 turnout assigns the gateway port when the app is added and the dev port on the first `turnout dev`; both flags are still there for a project that insists on a specific number.
 <!-- /historical versions -->
@@ -24,7 +26,7 @@ turnout app add [NAME] [--path DIR] [--port PORT] [--env-var NAME] [--env-file F
 
 | Flag | Short | Description |
 | --- | --- | --- |
-| `--path` | `-p` | Project directory |
+| `--path` | `-p` | Project directory; with no name given, the current one when it holds a `turnout.json` |
 | `--port` | `-P` | Pin the app's gateway port; assigned from `7100-7199` when the app is added |
 | `--env-var` | `-e` | Variable that carries the gateway URL to the app's commands (default `VITE_API_URL` for a Vite project, `TURNOUT_GATEWAY_URL` otherwise) |
 | `--env-file` | | Dotenv file turnout keeps in step with the port, relative to the project (default `.env.development.local`) |
@@ -33,7 +35,7 @@ turnout app add [NAME] [--path DIR] [--port PORT] [--env-var NAME] [--env-file F
 | `--command` | `-c` | Set a command as `NAME=CMD` (repeatable); overrides detected defaults |
 | `--server` | `-s` | Allow a server for this app (repeatable) |
 
-With `NAME` or `--path` missing, the [wizard](#the-wizard) walks every field of the app, so nothing here needs a flag.
+With `NAME` or `--path` missing, the [wizard](#the-wizard) walks every field of the app, so nothing here needs a flag - unless the project has a [`turnout.json`](/turnout/reference/turnout-json/): then `turnout app add` in its directory, or `--path` to it, reads the file and asks nothing. Run again, it brings the app in line with the file instead of refusing the name. A flag that says otherwise than the file is refused, with the file as the place to change it.
 
 ### Ports turnout hands out
 
@@ -51,7 +53,7 @@ An app registered by an older turnout that has no gateway port is given one when
 
 ## The wizard
 
-`turnout app add` with nothing to go on, and `turnout app edit NAME` with no flags, open the same form. It asks for **every field an app has except the gateway port**, in order: the project directory, the commands, the variable that carries the gateway URL, the dotenv file, the dev server port, the build artifact directory and the allowed servers. `edit` starts from the stored app, with its current values as the defaults - pressing enter through the form changes nothing.
+`turnout app add` with nothing to go on, and `turnout app edit NAME` with no flags, open the same form. It asks for **every field an app has except the gateway port**, in order: the project directory, the commands, the variable that carries the gateway URL, the dotenv file, the dev server port, the build artifact directory and the allowed servers. `edit` starts from the stored app, with its current values as the defaults - pressing enter through the form changes nothing. For an app its `turnout.json` describes, `edit` asks only what the file leaves to the machine: a dev port it does not pin, and the allowed servers. `add` refuses a directory with a `turnout.json` as its answer, and names the command that reads the file.
 
 The gateway port is not among the questions: turnout assigns it, and `--port` changes it for the rare project that needs a particular number. It was the one question with no good answer - any free port does, and which ports are free is turnout's business.
 

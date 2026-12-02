@@ -116,6 +116,9 @@ A deploy, a stand checked before one, and the window onto it all - recorded from
 	<Card title="An app's variables, off the disk" icon="seti:lock">
 		`turnout env` keeps what an app runs with on each stand - a database password, an API token - in the keyring instead of a `.env` file; `env import` moves an existing one over in one command. `turnout dev` hands the app the set of the stand it points at, a deploy builds with the set of the stand it goes to and writes the stand's own env file from it, and `--with sefy:NAME` adds what a password manager keeps, for the one run.
 	</Card>
+	<Card title="A project that describes itself" icon="document">
+		A `turnout.json` in the repository says what the project is - its commands, what a build leaves, the variable it reads its API's address from, how its stand is put to work and asked whether it works. `turnout app add` in a fresh clone reads it and asks nothing, every command reads it again, and a colleague's change reaches you with `git pull`. A target puts the stand on a server with nothing typed twice.
+	</Card>
 	<Card title="Commands from anywhere" icon="setting">
 		dev, build, test and lint run in the right project folder for you - no cd required. Commands come from your actual package.json scripts.
 	</Card>
