@@ -7,6 +7,23 @@ a version cannot be published below the latest one without making `cargo
 install` and the changelog disagree about what is current. Nothing was withdrawn
 and nothing is missing - the number is simply unused.
 
+## [1.5.0] - 2026-12-02
+
+### Bug Fixes
+- Hand cmd.exe a catalog command line as written
+
+### Build
+- Take curve25519-dalek 5.1.0 for RUSTSEC-2026-0620
+
+### Documentation
+- Describe turnout.json and the stand it brings
+
+### Features
+- Read the project's turnout.json instead of asking
+
+### Testing
+- Read the schema a migration finishes at from its source
+
 ## [1.4.0] - 2026-11-29
 
 ### Bug Fixes
