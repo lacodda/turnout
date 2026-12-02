@@ -4,6 +4,24 @@ use predicates::prelude::*;
 mod common;
 use common::{clipboard, clipboard_file, toast_file, turnout, turnout_process};
 
+/// The settings schema this build migrates to, read from its source: a test
+/// that waits for a finished migration then holds for every later schema.
+fn current_schema() -> u32 {
+    let source = include_str!("../src/migrate.rs");
+    let line = source
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("pub const CURRENT_VERSION: u32 = "))
+        .expect("src/migrate.rs names CURRENT_VERSION");
+    line.trim_end_matches(';').parse().unwrap()
+}
+
+/// The `schema_version` a data directory's meta.json says.
+fn schema_of(dir: &std::path::Path) -> u64 {
+    let meta = std::fs::read_to_string(dir.join("meta.json")).unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&meta).unwrap();
+    meta["schema_version"].as_u64().unwrap_or_else(|| panic!("{meta}"))
+}
+
 /// The notifications turnout has sent in this data directory, oldest first.
 fn toasts(data_dir: &std::path::Path) -> Vec<serde_json::Value> {
     match std::fs::read_to_string(toast_file(data_dir)) {
@@ -115,8 +133,7 @@ fn setup_migrates_an_older_directory_instead_of_retiring_it() {
         !entries.iter().any(|name| name.starts_with("settings-backup")),
         "nothing was retired: {entries:?}"
     );
-    let meta = std::fs::read_to_string(dir.path().join("meta.json")).unwrap();
-    assert!(meta.contains("\"schema_version\": 8"), "{meta}");
+    assert_eq!(schema_of(dir.path()), u64::from(current_schema()));
     turnout(dir.path())
         .args(["server", "list"])
         .assert()
@@ -3739,7 +3756,7 @@ fn a_failing_migration_does_not_multiply_backups() {
     // Repaired by hand, the next command finishes the migration.
     std::fs::write(dir.path().join("apps.json"), "[]").unwrap();
     turnout(dir.path()).args(["server", "list"]).assert().success();
-    assert!(std::fs::read_to_string(dir.path().join("meta.json")).unwrap().contains("\"schema_version\": 8"));
+    assert_eq!(schema_of(dir.path()), u64::from(current_schema()));
     assert_eq!(backups(), vec!["settings-backup-v2"]);
     assert!(
         !dir.path().join("settings-backup-v2").join("MIGRATION-UNFINISHED.txt").exists(),
