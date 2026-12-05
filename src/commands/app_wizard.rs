@@ -75,6 +75,7 @@ const FIELDS: &[Field] = &[
         name: "dist_dir",
         ask: ask_dist_dir,
     },
+    Field { name: "dists", ask: ask_dists },
     Field {
         name: "servers",
         ask: ask_servers,
@@ -218,6 +219,30 @@ fn ask_dist_dir(app: &mut App, _around: &Surroundings) -> Result<()> {
         .interact_text()?;
     let answer = answer.trim().to_string();
     app.dist_dir = (!answer.is_empty()).then_some(answer);
+    Ok(())
+}
+
+/// Where each build type lands: one question per type the app has - its
+/// `build-TYPE` commands and the directories already named - and none for an
+/// app with only the default build. The default build's directory, or an
+/// empty answer, gives the type no directory of its own; emptied, a type known
+/// only by its directory is gone.
+fn ask_dists(app: &mut App, _around: &Surroundings) -> Result<()> {
+    let shared = app.dist_dir.clone().unwrap_or_default();
+    for kind in app.build_types() {
+        let current = app.dists.get(&kind).cloned().unwrap_or_else(|| shared.clone());
+        let answer: String = Input::new()
+            .with_prompt(format!("Directory the {kind} build leaves, relative to the project"))
+            .default(current)
+            .allow_empty(true)
+            .interact_text()?;
+        let answer = answer.trim();
+        if answer.is_empty() || answer == shared {
+            app.dists.remove(&kind);
+        } else {
+            app.dists.insert(kind, answer.to_string());
+        }
+    }
     Ok(())
 }
 
