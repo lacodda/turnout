@@ -125,8 +125,14 @@ impl Preference {
         }
     }
 
+    /// `build` covers a build of every type: the preference is about builds
+    /// being slow, and `build-next` is as slow as `build`.
     fn covers(&self, command: &str) -> bool {
-        self.all || self.names.iter().any(|name| name == command)
+        self.all
+            || self
+                .names
+                .iter()
+                .any(|name| name == command || (name == crate::model::BUILD && crate::model::is_build(command)))
     }
 
     fn unknown<'a>(&'a self, is_command: &'a dyn Fn(&str) -> bool) -> impl Iterator<Item = &'a str> {
@@ -912,6 +918,8 @@ mod tests {
         }
         let some = names("build, deploy storybook");
         assert!(some.covers("build") && some.covers("deploy") && some.covers("storybook"));
+        assert!(some.covers("build-next"), "build covers every build type");
+        assert!(!names("build-next").covers("build"), "a type covers itself alone");
         assert!(!some.covers("dev"));
         assert!(!names("Build").covers("build"), "names keep their case");
         // `all` among names is still all.

@@ -76,6 +76,7 @@ Recent
 
 - **A dev gateway.** One address per app (`http://web.localhost`), ports assigned for you, redirects and WebSockets proxied, a session per app and stand. [Gateway](https://lacodda.github.io/turnout/concepts/gateway/)
 - **A project that describes itself.** A `turnout.json` in the repository holds its commands, build, API variable and stand; `turnout app add` in a clone asks nothing, and a colleague's change arrives with `git pull`. [turnout.json](https://lacodda.github.io/turnout/reference/turnout-json/)
+- **Builds of every kind.** `build-next` and `build-multi` beside `build`: `turnout build --type next` from any directory, each type with its own output folder, a target that ships one, and a history that says which went where. [Build types](https://lacodda.github.io/turnout/reference/run/#build-types)
 - **Servers, logins and paths, apart** - joined into named targets, so `turnout deploy web-prod` works from any directory. [Entities](https://lacodda.github.io/turnout/concepts/entities/)
 - **A deploy that checks itself.** Only the files that changed go, `--diff` before, a health check after and a rollback when it fails, a history of every deploy; Linux and Windows servers alike. [deploy](https://lacodda.github.io/turnout/reference/deploy/)
 - **A stand that keeps up by itself.** `turnout watch web-stage` deploys every change to the build in the background, with a notification for each. [watch](https://lacodda.github.io/turnout/reference/watch/)

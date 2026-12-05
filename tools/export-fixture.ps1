@@ -82,6 +82,8 @@ try {
     if ($appHelp -match "--env-var") { $web += "--env-var", "VITE_API_URL" }
     if ($appHelp -match "--env-file") { $web += "--env-file", ".env.local" }
     if ($appHelp -match "--dev-port") { $web += "--dev-port", "5150" }
+    # A build type with a directory of its own (v1.6+).
+    if ($appHelp -match "TYPE=DIR") { $web += "--command", "build-next=npm run build:next", "--dist", "next=dist-next" }
     Invoke-Turnout "" $web
     # `api` takes the first gateway port turnout hands out, 7100 - unless this
     # machine refuses it: Hyper-V and WSL reserve ranges of ports on Windows
@@ -113,6 +115,10 @@ try {
     if ($targetHelp -match "--keep-backups") { $staging += "--keep-backups", "3" }
     if ($targetHelp -match "--env-file") { $staging += "--env-file", ".env" }
     Invoke-Turnout "" $staging
+    # A target that ships the build type (v1.6+).
+    if ($targetHelp -match "--build-type") {
+        Invoke-Turnout "" @("target", "add", "web-next", "--app", "web", "--server", "staging", "--path", "site", "--build-type", "next")
+    }
     $prod = @("target", "add", "api-prod", "--app", "api", "--server", "prod", "--credential", "deploy", "--path", "api-dir")
     if ($targetHelp -match "--health-command") { $prod += "--health-command", "curl -fsS localhost:8080/health" }
     Invoke-Turnout "" $prod

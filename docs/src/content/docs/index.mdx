@@ -120,7 +120,7 @@ A deploy, a stand checked before one, and the window onto it all - recorded from
 		A `turnout.json` in the repository says what the project is - its commands, what a build leaves, the variable it reads its API's address from, how its stand is put to work and asked whether it works. `turnout app add` in a fresh clone reads it and asks nothing, every command reads it again, and a colleague's change reaches you with `git pull`. A target puts the stand on a server with nothing typed twice.
 	</Card>
 	<Card title="Commands from anywhere" icon="setting">
-		dev, build, test and lint run in the right project folder for you - no cd required. Commands come from your actual package.json scripts.
+		dev, build, test and lint run in the right project folder for you - no cd required. Commands come from your actual package.json scripts. An app that builds in more than one way has a build per way - `build-next`, `build-multi` - each run as a build, with an output folder of its own, and shipped by the target that names it.
 	</Card>
 	<Card title="Jobs in the background" icon="list-format">
 		`turnout dev --detach` gives the terminal back and the server keeps running. `turnout ps` shows everything turnout runs - dev servers, builds, deploys, the gateway, tunnels - with ports, addresses and uptime; `logs -f` follows any of them, and `stop` takes a job down with every process it started. When a job is done, a desktop notification says so and opens the page, the stand or the log; `TURNOUT_DETACH` makes the background the default.

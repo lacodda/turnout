@@ -1120,6 +1120,19 @@ fn catalog_checks(catalogs: &Catalogs) -> Vec<CheckView> {
                 .fix(format!("turnout target edit {0}, or turnout target remove {0}", target.name)),
             );
         }
+        // A build type the app no longer knows - a turnout.json that dropped
+        // it after a `git pull`, a command removed by hand. The deploy would
+        // refuse; said here first. An app whose file does not read is
+        // reported on its own, and its types cannot be known.
+        if let (Some(kind), Some(app)) = (&target.build_type, catalogs.apps.iter().find(|a| a.name == target.app))
+            && app.unreadable().is_none()
+            && let Err(error) = app.check_build_type(kind)
+        {
+            checks.push(
+                CheckView::fail(CATALOG, "target", Some(&target.name), format!("ships the build type '{kind}': {error:#}"))
+                    .fix(format!("turnout target edit {} --build-type TYPE (empty for the default build)", target.name)),
+            );
+        }
     }
     let mut agent_users = Vec::new();
     for credential in &catalogs.credentials {
@@ -1459,6 +1472,7 @@ mod tests {
             path: String::new(),
             commands: BTreeMap::new(),
             dist_dir: None,
+            dists: Default::default(),
             gateway_port: None,
             gateway_env: None,
             env_file: None,

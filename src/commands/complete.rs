@@ -31,6 +31,7 @@ pub fn run(what: CompleteKind) -> Result<()> {
             names
         }
         CompleteKind::Commands => commands(),
+        CompleteKind::Builds => builds(),
         CompleteKind::Tunnels => tunnels(),
     };
     for name in names {
@@ -78,6 +79,16 @@ fn tunnels() -> Vec<String> {
     crate::registry::list()
         .map(|entries| entries.iter().filter_map(|entry| entry.tunnel().map(|route| route.name.clone())).collect())
         .unwrap_or_default()
+}
+
+/// Every build type any app knows, deduplicated.
+fn builds() -> Vec<String> {
+    let mut names: Vec<String> = store::load_apps()
+        .map(|apps| apps.iter().flat_map(|a| a.build_types()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// Every command name defined by any app, deduplicated.

@@ -17,7 +17,7 @@
       "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
     },
     "commands": {
-      "description": "turnout's roles - dev, build, test, lint - and any other command, by name: `turnout dev`, `turnout run NAME`.",
+      "description": "turnout's roles - dev, build, test, lint - and any other command, by name: `turnout dev`, `turnout run NAME`. A command named build-TYPE is a build of that type: `turnout build --type TYPE`.",
       "type": "object",
       "propertyNames": { "pattern": "^[^\\s=]+$" },
       "additionalProperties": { "type": "string", "minLength": 1 }
@@ -26,6 +26,12 @@
       "description": "What a build leaves and a deploy uploads, relative to the project.",
       "type": "string",
       "minLength": 1
+    },
+    "dists": {
+      "description": "What a build type leaves when it is not dist, by type: the type of the command build-next is next. A type named nowhere here leaves dist.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[^\\s=]+$" },
+      "additionalProperties": { "type": "string", "minLength": 1 }
     },
     "env_var": {
       "description": "The variable the app reads its backend's address from. Naming one gives the app a gateway port; leave it out for an app that talks to its stand directly.",

@@ -14,8 +14,8 @@ The rule behind the split: a thing that gets reused should be defined once. One 
 A local product you work on.
 
 - name (`myapp`), path to the project directory;
-- commands: `dev`, `build`, `test`, `lint`, plus custom ones;
-- what counts as the build artifact (e.g. a `dist` folder);
+- commands: `dev`, `build`, `test`, `lint`, plus custom ones - a `build-TYPE` command is a [build type](/turnout/reference/run/#build-types);
+- what counts as the build artifact (e.g. a `dist` folder), and a build type's own when it leaves another;
 - the local gateway port the app talks to - assigned by turnout, not asked for - and the variable and dotenv file that hand the app the gateway's address;
 - the dev server's port, behind the app's own address `http://NAME.localhost`;
 - which servers the app is allowed to use, and which one is currently selected for development.
@@ -58,7 +58,8 @@ Not tied to a server on purpose: the same role - "the web root" - usually exists
 A named deploy route: which app, to which server, logging in as which credential, landing in which path.
 
 - name (`myapp-prod`, defaulting to `APP-SERVER`);
-- the app, server, credential and path it joins, each by name.
+- the app, server, credential and path it joins, each by name;
+- the [build type](/turnout/reference/target/#build-type) it ships, when it is not the app's default build.
 
 <!-- historical versions -->
 Before v0.11.0 this join lived inside the server, as a map from app name to path name. That put it in the wrong place: the pair it describes is "this app, on this server", not "this server, for whichever apps"; it could not be listed, renamed or reused on its own; and a deploy that wanted anything other than the default had to be re-described with flags every time rather than named once. Pulling it out into its own entity makes it a thing you can list, `show`, rename and address directly - `turnout deploy myapp-prod` from anywhere, no project directory or binding required. See [`turnout target`](/turnout/reference/target/).

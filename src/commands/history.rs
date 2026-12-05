@@ -88,6 +88,8 @@ pub struct DeployView {
     pub commit: Option<String>,
     /// The working tree held changes the commit does not.
     pub dirty: bool,
+    /// The build type that went out; `null` for the default build.
+    pub build_type: Option<String>,
     pub restart: Option<Restart>,
     pub check: Option<Check>,
     /// The deploy whose build this one sent again.
@@ -115,6 +117,7 @@ fn view(store: &history::Store, record: &Record) -> DeployView {
         version: record.version.clone(),
         commit: record.commit.as_ref().map(|commit| commit.sha.clone()),
         dirty: record.commit.as_ref().is_some_and(|commit| commit.dirty),
+        build_type: record.build_type.clone(),
         restart: record.restart.clone(),
         check: record.check.clone(),
         rollback_of: record.rollback_of,
@@ -182,13 +185,24 @@ fn now() -> u64 {
 }
 
 /// The table, oldest first: the newest deploy is the line above the prompt.
+///
+/// A BUILD column only when one of the deploys shipped a build type: an app
+/// with one build has nothing to tell apart, and the column would be a row of
+/// dashes.
 fn table(views: &[DeployView]) -> String {
-    let mut rows = vec![["#", "WHEN", "TARGET", "VERSION", "COMMIT", "FILES", "SIZE", "TOOK", "RESULT"].map(str::to_string)];
+    let typed = views.iter().any(|view| view.build_type.is_some());
+    let mut header = vec!["#", "WHEN", "TARGET"];
+    if typed {
+        header.push("BUILD");
+    }
+    header.extend(["VERSION", "COMMIT", "FILES", "SIZE", "TOOK", "RESULT"]);
+    let mut rows = vec![header.into_iter().map(str::to_string).collect::<Vec<_>>()];
     for view in views {
-        rows.push([
-            view.id.to_string(),
-            view.ago(),
-            view.label(),
+        let mut row = vec![view.id.to_string(), view.ago(), view.label()];
+        if typed {
+            row.push(view.build_type.clone().unwrap_or_else(|| "default".to_string()));
+        }
+        row.extend([
             view.version.clone().unwrap_or_else(|| "-".to_string()),
             view.short_commit(),
             view.files.to_string(),
@@ -196,6 +210,7 @@ fn table(views: &[DeployView]) -> String {
             human_duration(std::time::Duration::from_secs_f64(view.seconds)),
             view.result(),
         ]);
+        rows.push(row);
     }
     let columns = rows[0].len();
     let widths: Vec<usize> = (0..columns)
@@ -225,6 +240,7 @@ fn detail(view: &DeployView) -> String {
     lines.push(format!("  When:      {} ({})", view.at, view.ago()));
     lines.push(format!("  Lands in:  {} ({})", view.path, view.dir));
     let mut build = Vec::new();
+    build.extend(view.build_type.as_ref().map(|kind| format!("the {kind} build")));
     build.extend(view.version.clone());
     build.extend(view.commit.as_ref().map(|_| view.short_commit()));
     build.push(format!(

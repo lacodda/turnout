@@ -73,7 +73,10 @@ pub fn run(target: Option<String>, to: Option<String>) -> Result<()> {
         version: record.version.clone(),
         commit: record.commit.clone(),
     };
-    let build = Artifact::packed(&route.app.name, plan, archive, source);
+    let mut build = Artifact::packed(&route.app.name, plan, archive, source);
+    // The build type it was: a rollback sends that build again, and its
+    // record says what went out, not what the target ships today.
+    build.build_type = record.build_type.clone();
 
     println!("{}", describe(record));
     if !unknown.is_empty() {
@@ -115,6 +118,7 @@ fn route_of(record: &Record) -> Result<Resolved> {
                 server: Some(record.server.clone()),
                 credential: Some(record.credential.clone()),
                 path: Some(record.path.clone()),
+                ..Overrides::default()
             },
         )?,
     };

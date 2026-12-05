@@ -135,6 +135,9 @@ pub struct Artifact {
     pub plan: Plan,
     /// The version and commit it was built from, for the deploy's record.
     pub source: crate::history::Source,
+    /// The build type it is, `None` for the default build - for the
+    /// deploy's record, and to tell two builds of one app apart in one run.
+    pub build_type: Option<String>,
     archive: OnceCell<Vec<u8>>,
     digest: OnceCell<String>,
 }
@@ -145,6 +148,7 @@ impl Artifact {
             app: app.to_string(),
             plan,
             source: crate::history::Source::default(),
+            build_type: None,
             archive: OnceCell::new(),
             digest: OnceCell::new(),
         }

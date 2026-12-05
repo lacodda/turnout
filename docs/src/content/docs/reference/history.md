@@ -37,6 +37,7 @@ turnout history myapp-prod
 Oldest first, so the newest deploy is the line above your prompt. A name narrows the list to that target, or to every target of that app.
 
 - **VERSION** is the `version` of the project's `package.json` - or of the `[package]` in its `Cargo.toml` - and **COMMIT** is git's `HEAD`, both read just before the build. `-dirty` means the working tree held changes the commit does not: that build cannot be made again from the commit alone.
+- **BUILD** appears when a deploy in the list shipped a [build type](/turnout/reference/run/#build-types): `next` for the build `build-next` made, `default` for the app's `build`. A list of deploys of one build has no such column.
 - **TOOK** is the server's part: from connecting to the end of the check. The build, which several targets share, is not in it.
 - **RESULT** says how it ended, and for a deploy that did not go through, which part gave:
 
@@ -70,6 +71,8 @@ Deploy #14 · myapp-prod: myapp → prod
     ...
     no space left on device
 ```
+
+A deploy of a build type says so first on the `Build:` line - `the next build · 1.5.0 · ...`. The history is the one record of builds: there is no list of them beside it, and none is needed - what was built, from which commit, and where it went is all here.
 
 The restart's last 100 lines are kept - the same lines the deploy showed, there when you come back to find out why the stand did not change. `#14` works as well as `14`.
 

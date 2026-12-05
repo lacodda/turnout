@@ -128,6 +128,7 @@ _turnout_dynamic() {
         --app|--add-app|--rm-app) kind="apps" ;;
         --credential) kind="credentials" ;;
         --path) kind="paths" ;;
+        --type|--build-type) kind="builds" ;;
     esac
 
     if [[ -n "${kind}" ]]; then

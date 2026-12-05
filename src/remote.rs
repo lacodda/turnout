@@ -40,6 +40,11 @@ pub struct Resolved {
     /// The port of the stand the app's turnout.json describes: every command
     /// run there for the app gets it as `STAND_PORT`.
     pub stand_port: Option<u16>,
+    /// The build type this run ships: the override's, else the target's;
+    /// `None` is the default build. Checked against the app where a build
+    /// is made, not here - `ssh` and `exec` reach a target whatever its
+    /// build type has become.
+    pub build_type: Option<String>,
 }
 
 /// `command` as it runs on an app's stand: with the stand's port in
@@ -156,10 +161,14 @@ pub struct Overrides {
     pub server: Option<String>,
     pub credential: Option<String>,
     pub path: Option<String>,
+    /// The build type to ship instead of the target's. Not a change of
+    /// route: the run still lands where the target does, is checked as it
+    /// is and recorded under its name.
+    pub build_type: Option<String>,
 }
 
 impl Overrides {
-    /// Whether anything was actually overridden.
+    /// Whether the route was overridden - the server, the login or the path.
     fn any(&self) -> bool {
         self.server.is_some() || self.credential.is_some() || self.path.is_some()
     }
@@ -218,6 +227,7 @@ pub fn resolve(name: Option<String>, overrides: Overrides) -> Result<Resolved> {
 /// Load the four entities a target names, applying single-run overrides.
 fn from_target(target: crate::model::Target, overrides: Overrides) -> Result<Resolved> {
     let overridden = overrides.any();
+    let build_type = overrides.build_type.clone().or_else(|| target.build_type.clone());
     let app = store::load_apps()?
         .into_iter()
         .find(|a| a.name == target.app)
@@ -288,6 +298,7 @@ fn from_target(target: crate::model::Target, overrides: Overrides) -> Result<Res
         unchecked,
         keep_backups,
         stand_port: stand.map(|stand| stand.port),
+        build_type: build_type.filter(|kind| !kind.is_empty()),
     })
 }
 
@@ -363,6 +374,7 @@ fn assemble(app: App, server_name: String, overrides: Overrides) -> Result<Resol
         unchecked: None,
         keep_backups: DEFAULT_KEEP_BACKUPS,
         env_file: None,
+        build_type: overrides.build_type.filter(|kind| !kind.is_empty()),
     })
 }
 

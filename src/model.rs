@@ -15,6 +15,12 @@ pub struct App {
     /// Directory that counts as the build artifact, relative to `path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dist_dir: Option<String>,
+    /// What a build type leaves when it is not `dist_dir`, by type:
+    /// `next` -> `dist-next` (schema 10, v1.6.0). A type is a command named
+    /// `build-TYPE` ([`build_command`]); one this names no directory for
+    /// leaves `dist_dir`, as the default build does.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dists: BTreeMap<String, String>,
     /// Local port the app talks to; the gateway listens here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_port: Option<u16>,
@@ -82,6 +88,105 @@ impl App {
         }
         Ok(())
     }
+
+    /// The build types the app knows, sorted: those it has a `build-TYPE`
+    /// command for, and those it names a directory for - a type built
+    /// elsewhere and only deployed from here.
+    pub fn build_types(&self) -> Vec<String> {
+        let mut types: Vec<String> = self
+            .commands
+            .keys()
+            .filter_map(|name| build_type_of(name).flatten())
+            .map(str::to_string)
+            .chain(self.dists.keys().cloned())
+            .collect();
+        types.sort();
+        types.dedup();
+        types
+    }
+
+    /// What a build of `build_type` leaves: its own directory, else the
+    /// app's; `None` is the default build.
+    pub fn dist_for(&self, build_type: Option<&str>) -> Option<&str> {
+        build_type.and_then(|kind| self.dists.get(kind)).or(self.dist_dir.as_ref()).map(String::as_str)
+    }
+
+    /// Fail when the app knows no build of `build_type`: a target or a
+    /// deploy naming one would otherwise upload the default build's
+    /// directory under the type's name.
+    pub fn check_build_type(&self, build_type: &str) -> Result<()> {
+        validate_build_type(build_type)?;
+        if self.build_types().iter().any(|known| known == build_type) {
+            return Ok(());
+        }
+        let known = self.build_types();
+        let has = if known.is_empty() {
+            "has no build types".to_string()
+        } else {
+            format!("has the build types {}", known.join(", "))
+        };
+        let command = build_command(Some(build_type));
+        // A described app's commands are its file's: a flag would be refused.
+        let add = if self.described {
+            format!("name a `{command}` command in its {}", crate::described::FILE)
+        } else {
+            format!("add one with `turnout app edit {} --command {command}=CMD`", self.name)
+        };
+        bail!("app '{}' has no build of type '{build_type}' ({has}) - {add}", self.name)
+    }
+
+    /// How to give a build type a directory of its own: a flag, or for a
+    /// described app its turnout.json, where a flag would be refused.
+    pub fn how_to_set_dist(&self, build_type: &str) -> String {
+        if self.described {
+            format!("`dists` in its {}", crate::described::FILE)
+        } else {
+            format!("`turnout app edit {} --dist {build_type}=DIR`", self.name)
+        }
+    }
+}
+
+/// The command every build runs under: the default build's name, and the
+/// stem of a build type's (`build-next`).
+pub const BUILD: &str = "build";
+
+/// The command a build runs: `build` for the default build, `build-TYPE`
+/// for a type.
+pub fn build_command(build_type: Option<&str>) -> String {
+    match build_type {
+        Some(kind) => format!("{BUILD}-{kind}"),
+        None => BUILD.to_string(),
+    }
+}
+
+/// Which build a command is: `Some(None)` for the default build,
+/// `Some(Some(TYPE))` for `build-TYPE`, `None` for a command that is not a
+/// build.
+pub fn build_type_of(command: &str) -> Option<Option<&str>> {
+    if command == BUILD {
+        return Some(None);
+    }
+    command
+        .strip_prefix(BUILD)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .filter(|kind| !kind.is_empty())
+        .map(Some)
+}
+
+/// Whether a command is a build - `build` or `build-TYPE` - and runs as one:
+/// without the gateway's address or the stand's variables, under a loader
+/// until it ends.
+pub fn is_build(command: &str) -> bool {
+    build_type_of(command).is_some()
+}
+
+/// A build type is the rest of a command's name after `build-`, so it is
+/// held to a command name's rules.
+pub fn validate_build_type(build_type: &str) -> Result<()> {
+    if build_type.is_empty() || build_type.contains(|c: char| c.is_whitespace() || c == '=') {
+        bail!("'{build_type}' is not a build type - the part of a command's name after `build-`: no spaces, no '='");
+    }
+    Ok(())
 }
 
 /// A machine: where it lives and how to reach it.
@@ -284,6 +389,12 @@ pub struct Target {
     /// `.env` put there unasked would be served to whoever requests it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_file: Option<String>,
+    /// The build type the target ships - what `build-TYPE` builds and the
+    /// type's directory holds; `None` is the default build (schema 10,
+    /// v1.6.0). Per target, because the type decides where a build goes: the
+    /// `next` build to the stand that tries it, the default to the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_type: Option<String>,
 }
 
 impl Target {
@@ -792,6 +903,45 @@ mod tests {
         assert_eq!(url_host("example.com"), "example.com");
     }
 
+    /// A build type is the rest of a `build-` command's name; `build` alone
+    /// is the default build, and a name that merely starts with the word is
+    /// no build at all.
+    #[test]
+    fn a_build_type_is_the_rest_of_a_build_command_s_name() {
+        assert_eq!(build_type_of("build"), Some(None));
+        assert_eq!(build_type_of("build-next"), Some(Some("next")));
+        assert_eq!(build_type_of("build-next-gen"), Some(Some("next-gen")));
+        assert_eq!(build_type_of("build-"), None);
+        assert_eq!(build_type_of("builder"), None);
+        assert_eq!(build_type_of("build:next"), None, "the npm spelling is detected into the dash, not read as one");
+        assert!(is_build("build-storybook") && !is_build("storybook"));
+        assert_eq!(build_command(Some("next")), "build-next");
+        assert_eq!(build_command(None), "build");
+        assert!(validate_build_type("next").is_ok());
+        assert!(validate_build_type("").is_err() && validate_build_type("a b").is_err() && validate_build_type("a=b").is_err());
+    }
+
+    /// A type is known by its command or by a directory named for it; it
+    /// leaves its own directory, else the app's.
+    #[test]
+    fn an_app_knows_its_build_types_and_where_each_lands() {
+        let mut app: App = serde_json::from_str(
+            r#"{"name": "web", "path": "/w", "commands": {"build": "vite build", "build-next": "vite build --mode next", "dev": "vite"},
+                "dist_dir": "dist", "dists": {"next": "dist-next", "ci": "out-ci"}}"#,
+        )
+        .unwrap();
+        assert_eq!(app.build_types(), ["ci", "next"], "a type built elsewhere is known by its directory");
+        assert_eq!(app.dist_for(None), Some("dist"));
+        assert_eq!(app.dist_for(Some("next")), Some("dist-next"));
+        assert_eq!(app.dist_for(Some("multi")), Some("dist"), "a type naming no directory leaves dist");
+        assert!(app.check_build_type("next").is_ok() && app.check_build_type("ci").is_ok());
+        let error = app.check_build_type("multi").unwrap_err().to_string();
+        assert!(error.contains("ci, next") && error.contains("--command build-multi=CMD"), "{error}");
+        app.commands.clear();
+        app.dists.clear();
+        assert!(app.check_build_type("next").unwrap_err().to_string().contains("has no build types"));
+    }
+
     fn a_target(name: &str) -> Target {
         Target {
             name: name.into(),
@@ -803,6 +953,7 @@ mod tests {
             health: None,
             keep_backups: None,
             env_file: None,
+            build_type: None,
         }
     }
 

@@ -68,12 +68,18 @@ pub struct Spec {
 pub fn run(spec: Spec) -> Result<()> {
     let target = remote::resolve(spec.target, spec.overrides)?;
     let app = &target.app;
-    if app.dist_dir.is_none() {
-        bail!("app '{0}' has no artifact directory - set it with `turnout app edit {0} --dist DIR`", app.name);
+    let build_type = target.build_type.as_deref();
+    if let Some(kind) = build_type {
+        app.check_build_type(kind)?;
     }
-    if spec.build && !app.commands.contains_key("build") {
+    if dist_of(&target).is_none() {
+        let flag = build_type.map_or_else(|| "--dist DIR".to_string(), |kind| format!("--dist {kind}=DIR"));
+        bail!("app '{0}' has no artifact directory - set it with `turnout app edit {0} {flag}`", app.name);
+    }
+    let command = crate::model::build_command(build_type);
+    if spec.build && !app.commands.contains_key(&command) {
         bail!(
-            "'{0}' has no build command for --build to run - add one with `turnout app edit {0} --command build=CMD`",
+            "'{0}' has no {command} command for --build to run - add one with `turnout app edit {0} --command {command}=CMD`",
             app.name
         );
     }
@@ -83,12 +89,18 @@ pub fn run(spec: Spec) -> Result<()> {
     in_background(&target, spec.build)
 }
 
+/// The directory the target's build type leaves - what the watch looks at,
+/// or what `--build` makes.
+fn dist_of(target: &Resolved) -> Option<&str> {
+    target.app.dist_for(target.build_type.as_deref())
+}
+
 /// What a watch deploys on, in words: `dist changes`, `a source changes`.
 fn trigger(target: &Resolved, build: bool) -> String {
     if build {
         "a change to the sources builds it, and a green build".to_string()
     } else {
-        format!("a change to {}", target.app.dist_dir.as_deref().unwrap_or("the build"))
+        format!("a change to {}", dist_of(target).unwrap_or("the build"))
     }
 }
 
@@ -160,7 +172,7 @@ fn why_not(log: &Path, how: &str) -> anyhow::Error {
 fn watch(target: &Resolved, build: bool, log: Option<PathBuf>) -> Result<()> {
     let app = &target.app;
     let project = crate::utils::project_dir(Path::new(&app.path))?;
-    let dist = project.join(app.dist_dir.as_deref().expect("checked before"));
+    let dist = project.join(dist_of(target).expect("checked before"));
     let watched = if build {
         Watched::Sources {
             project: project.clone(),
@@ -190,7 +202,13 @@ fn watch(target: &Resolved, build: bool, log: Option<PathBuf>) -> Result<()> {
         deploy::label(target)
     ));
 
-    let gate = |seen: u64| if build { Gate::Go } else { build_gate(&app.name, seen) };
+    let gate = |seen: u64| {
+        if build {
+            Gate::Go
+        } else {
+            build_gate(&app.name, target.build_type.as_deref(), seen)
+        }
+    };
     let mut cycle = || deploy_once(target, build, &project, log.as_deref());
     follow(&watched, first, gate, &mut cycle, crate::term::interrupted);
 
@@ -259,8 +277,8 @@ enum Gate {
 /// seen at `seen` (seconds since the epoch): a build that runs is still
 /// writing, and one that failed after the change began wrote it - half a
 /// build, and no deploy.
-fn build_gate(app: &str, seen: u64) -> Gate {
-    let Ok(Some(entry)) = registry::load(&registry::command_key(app, "build")) else {
+fn build_gate(app: &str, build_type: Option<&str>, seen: u64) -> Gate {
+    let Ok(Some(entry)) = registry::load(&registry::command_key(app, &crate::model::build_command(build_type))) else {
         return Gate::Go;
     };
     if entry.is_running() {
@@ -317,11 +335,7 @@ fn deploy_once(target: &Resolved, build: bool, project: &Path, log: Option<&Path
     let app = &target.app.name;
     say(&format!(
         "{} changed - deploying to {}",
-        if build {
-            "the sources"
-        } else {
-            target.app.dist_dir.as_deref().unwrap_or("the build")
-        },
+        if build { "the sources" } else { dist_of(target).unwrap_or("the build") },
         deploy::label(target)
     ));
     let started = Instant::now();

@@ -515,6 +515,7 @@ mod tests {
             path: path.to_string(),
             commands: BTreeMap::new(),
             dist_dir: None,
+            dists: Default::default(),
             gateway_port: None,
             gateway_env: None,
             env_file: None,
@@ -722,6 +723,7 @@ mod tests {
             health: None,
             keep_backups: None,
             env_file: None,
+            build_type: None,
         };
         let credential = crate::model::Credential {
             name: "deploy".into(),

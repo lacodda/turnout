@@ -119,12 +119,12 @@ pub fn run(names: Vec<String>, overrides: remote::Overrides, flags: Flags) -> Re
     Ok(())
 }
 
-/// The build a target sends.
+/// The build a target sends: its app's, of its build type.
 fn artifact_for<'a>(artifacts: &'a [Artifact], target: &Resolved) -> &'a Artifact {
     artifacts
         .iter()
-        .find(|artifact| artifact.app == target.app.name)
-        .expect("every app was prepared")
+        .find(|artifact| artifact.app == target.app.name && artifact.build_type == target.build_type)
+        .expect("every app and build type was prepared")
 }
 
 /// What a target is called in a report: its name, or `app → server` for a
@@ -141,8 +141,8 @@ fn resolve_all(names: Vec<String>, overrides: remote::Overrides) -> Result<Vec<R
     if names.len() <= 1 {
         return Ok(vec![remote::resolve(names.into_iter().next(), overrides)?]);
     }
-    if overrides.server.is_some() || overrides.credential.is_some() || overrides.path.is_some() {
-        bail!("--server, --credential and --path change one deploy - name a single target with them");
+    if overrides.server.is_some() || overrides.credential.is_some() || overrides.path.is_some() || overrides.build_type.is_some() {
+        bail!("--server, --credential, --path and --build-type change one deploy - name a single target with them");
     }
     let mut seen = Vec::new();
     for name in &names {
@@ -157,42 +157,48 @@ fn resolve_all(names: Vec<String>, overrides: remote::Overrides) -> Result<Vec<R
         .collect()
 }
 
-/// Build each app once, and walk what it built.
+/// Build each app once per build type, and walk what it built.
 ///
 /// Every build runs before any server is touched: a second app that does not
 /// build should stop the deploy before the first one is half out. `warn_stale`
 /// says so when a build that was not made here is older than its sources - a
 /// watch deploying what another build wrote has no use for that.
 pub(crate) fn prepare(targets: &[Resolved], no_build: bool, warn_stale: bool, console: job::Mode) -> Result<Vec<Artifact>> {
+    check_builds(targets)?;
     let mut artifacts: Vec<Artifact> = Vec::new();
     for target in targets {
         let app = &target.app;
-        if artifacts.iter().any(|artifact| artifact.app == app.name) {
+        let build_type = target.build_type.as_deref();
+        if artifacts
+            .iter()
+            .any(|artifact| artifact.app == app.name && artifact.build_type.as_deref() == build_type)
+        {
             continue;
         }
-        let Some(dist) = &app.dist_dir else {
-            bail!("app '{0}' has no artifact directory - set it with `turnout app edit {0} --dist DIR`", app.name);
+        let Some(dist) = app.dist_for(build_type) else {
+            bail!("{} has no artifact directory - {}", what_builds(app, build_type), set_dist(app, build_type));
         };
         let project = crate::utils::project_dir(Path::new(&app.path))?;
         // Before the build: a build tool that writes outside the ignored
         // directories would otherwise make every deploy look dirty.
         let source = history::source_of(&project);
-        let build = app.commands.get("build").filter(|_| !no_build);
+        let command = crate::model::build_command(build_type);
+        let build = app.commands.get(&command).filter(|_| !no_build);
         if let Some(build) = build {
-            let variables = build_variables(app, targets)?;
+            let variables = build_variables(app, build_type, targets)?;
             let env: Vec<(&str, String)> = variables.iter().map(|(name, value)| (name.as_str(), value.clone())).collect();
             eprintln!("[{}] {build}", app.name);
             // Same quiet console as `turnout build`: a loader with the elapsed
             // time, the output only when it fails. A deploy already renders a
             // checklist below this, and a build tool's own scrollback between the
             // two made the whole command look like two unrelated programs.
-            let mut job = job::Job::claim(&app.name, "build", false)?;
+            let mut job = job::Job::claim(&app.name, &command, false)?;
             let outcome = job::run(
                 job::Program::Shell(build),
                 &project,
                 &env,
                 console,
-                &format!("Building {}", app.name),
+                &crate::commands::exec::label_for(&command, &app.name),
                 &mut job,
                 None,
             )?;
@@ -211,13 +217,74 @@ pub(crate) fn prepare(targets: &[Resolved], no_build: bool, warn_stale: bool, co
             bail!("artifact directory {} is empty - nothing to upload", local.display());
         }
         if build.is_none() && warn_stale {
-            warn_if_stale(app, &project, &local, &plan);
+            warn_if_stale(app, build_type, &project, &local, &plan);
         }
         let mut artifact = Artifact::new(&app.name, plan);
         artifact.source = source;
+        artifact.build_type = build_type.map(str::to_string);
         artifacts.push(artifact);
     }
     Ok(artifacts)
+}
+
+/// Refuse a run whose builds cannot all be made - before any of them is.
+///
+/// A target naming a build type its app does not know would upload the
+/// default build's directory under the type's name. Two build types of one
+/// app that leave the same directory cannot go in one run: the archive is
+/// packed from that directory when it is sent, after every build has run, so
+/// the second build would go out to both stands.
+fn check_builds(targets: &[Resolved]) -> Result<()> {
+    let mut seen: Vec<(&str, Option<&str>, Option<&str>)> = Vec::new();
+    for target in targets {
+        let app = &target.app;
+        let build_type = target.build_type.as_deref();
+        if let Some(kind) = build_type {
+            app.check_build_type(kind)
+                .map_err(|error| anyhow::anyhow!("{} ships the build type '{kind}': {error:#}", label(target)))?;
+        }
+        if seen.iter().any(|(name, kind, _)| *name == app.name && *kind == build_type) {
+            continue;
+        }
+        let dist = app.dist_for(build_type);
+        if let Some((_, other, _)) = seen
+            .iter()
+            .find(|(name, kind, leaves)| *name == app.name && *kind != build_type && leaves.is_some() && *leaves == dist)
+        {
+            let name = |kind: Option<&str>| kind.map_or_else(|| "the default build".to_string(), |kind| format!("the {kind} build"));
+            bail!(
+                "{} and {} of '{}' both leave {} - one run cannot send both, the second build would overwrite the first before it goes out. \
+                 Deploy them one run at a time, or give a type a directory of its own - {}",
+                name(*other),
+                name(build_type),
+                app.name,
+                dist.unwrap_or_default(),
+                app.how_to_set_dist(build_type.or(*other).unwrap_or("TYPE"))
+            );
+        }
+        seen.push((&app.name, build_type, dist));
+    }
+    Ok(())
+}
+
+/// The build being talked about: `app 'web'`, or `the next build of 'web'`.
+fn what_builds(app: &crate::model::App, build_type: Option<&str>) -> String {
+    match build_type {
+        Some(kind) => format!("the {kind} build of '{}'", app.name),
+        None => format!("app '{}'", app.name),
+    }
+}
+
+/// How to give a build its directory.
+fn set_dist(app: &crate::model::App, build_type: Option<&str>) -> String {
+    match build_type {
+        _ if app.described => format!("name it in its {}", crate::described::FILE),
+        Some(kind) => format!(
+            "set it with `turnout app edit {0} --dist {kind}=DIR`, or `--dist DIR` for every build",
+            app.name
+        ),
+        None => format!("set it with `turnout app edit {0} --dist DIR`", app.name),
+    }
 }
 
 /// Say so when the build about to go out is older than its sources.
@@ -226,19 +293,20 @@ pub(crate) fn prepare(targets: &[Resolved], no_build: bool, warn_stale: bool, co
 /// last build left, and a source saved since is a change the stand will not
 /// get. Said, not refused - deploying a known older build is sometimes the
 /// point.
-fn warn_if_stale(app: &crate::model::App, project: &Path, local: &Path, plan: &Plan) {
+fn warn_if_stale(app: &crate::model::App, build_type: Option<&str>, project: &Path, local: &Path, plan: &Plan) {
     let Some(built) = plan.newest else { return };
     let Some(stale) = artifact::stale(project, local, built, &[Path::new(app.env_file_name())]) else {
         return;
     };
-    let remedy = if app.commands.contains_key("build") {
+    let command = crate::model::build_command(build_type);
+    let remedy = if app.commands.contains_key(&command) {
         "deploy without --no-build to build it first".to_string()
     } else {
-        format!("build it before deploying - '{}' has no build command for turnout to run", app.name)
+        format!("build it before deploying - '{}' has no {command} command for turnout to run", app.name)
     };
     progress::warn(&format!(
         "{} is older than its sources: {} changed {} after the last build - {remedy}",
-        app.dist_dir.as_deref().unwrap_or("the build"),
+        app.dist_for(build_type).unwrap_or("the build"),
         stale.source,
         crate::progress::human_span(stale.after.as_secs())
     ));
@@ -249,13 +317,14 @@ fn warn_if_stale(app: &crate::model::App, project: &Path, local: &Path, plan: &P
 ///
 /// `turnout build` gets none - it does not know where its bundle will end up.
 /// A deploy does, and a bundle bakes in what it was built with, so the build
-/// takes the variables of that stand. An app is built once per run: going to
-/// two stands that each hold variables of their own, one bundle would carry
-/// one stand's values to the other, and the run is refused instead.
-fn build_variables(app: &crate::model::App, targets: &[Resolved]) -> Result<Vec<(String, String)>> {
+/// takes the variables of that stand. An app is built once per run and build
+/// type: going to two stands that each hold variables of their own, one
+/// bundle would carry one stand's values to the other, and the run is
+/// refused instead.
+fn build_variables(app: &crate::model::App, build_type: Option<&str>, targets: &[Resolved]) -> Result<Vec<(String, String)>> {
     let mut stands: Vec<&str> = targets
         .iter()
-        .filter(|target| target.app.name == app.name)
+        .filter(|target| target.app.name == app.name && target.build_type.as_deref() == build_type)
         .map(|target| target.server.name.as_str())
         .collect();
     stands.sort_unstable();
@@ -268,8 +337,9 @@ fn build_variables(app: &crate::model::App, targets: &[Resolved]) -> Result<Vec<
     }
     if stands.len() > 1 && !holding.is_empty() {
         bail!(
-            "'{0}' is built once per run, and its build takes the variables of the stand it goes to (`turnout env`):              this run goes to {1}, and {2} holds variables of its own - deploy them one run at a time",
-            app.name,
+            "{0} is built once per run, and takes the variables of the stand it goes to (`turnout env`): \
+             this run goes to {1}, and {2} holds variables of its own - deploy them one run at a time",
+            what_builds(app, build_type),
             stands.join(", "),
             holding.join(", ")
         );
@@ -469,6 +539,7 @@ fn keep_record(
             error: error.map(|err| history::brief(&format!("{err:#}"))),
             version: artifact.source.version.clone(),
             commit: artifact.source.commit.clone(),
+            build_type: artifact.build_type.clone(),
             restart: report.restart.clone(),
             check: report.check.clone(),
             build,
@@ -542,7 +613,14 @@ fn in_background(targets: &[Resolved], flags: &[&str], preferred: bool) -> Resul
 pub(crate) fn route_words(target: &Resolved, command: &str) -> Result<Vec<String>> {
     let app = &target.app;
     if let Some(name) = &target.target {
-        return Ok(vec![name.clone()]);
+        let mut words = vec![name.clone()];
+        // A build type other than the target's own came from `--build-type`,
+        // and travels with it; empty asks for the default build.
+        let own = store::load_targets()?.into_iter().find(|t| &t.name == name).and_then(|t| t.build_type);
+        if own != target.build_type {
+            words.extend(["--build-type".to_string(), target.build_type.clone().unwrap_or_default()]);
+        }
+        return Ok(words);
     }
     // `deploy NAME` reads NAME as a target first, so an app that shares
     // its name with some target cannot be passed by name at all.
@@ -552,7 +630,7 @@ pub(crate) fn route_words(target: &Resolved, command: &str) -> Result<Vec<String
             app.name
         );
     }
-    Ok(vec![
+    let mut words = vec![
         app.name.clone(),
         "--server".into(),
         target.server.name.clone(),
@@ -560,7 +638,11 @@ pub(crate) fn route_words(target: &Resolved, command: &str) -> Result<Vec<String
         target.credential.name.clone(),
         "--path".into(),
         target.path.name.clone(),
-    ])
+    ];
+    if let Some(kind) = &target.build_type {
+        words.extend(["--build-type".to_string(), kind.clone()]);
+    }
+    Ok(words)
 }
 
 /// The deploy switches, spelled the way the CLI reads them.
@@ -581,7 +663,14 @@ fn flags_for(flags: &Flags) -> Vec<&'static str> {
 /// Best-effort: the deploy already succeeded, and failing to write the catalog
 /// must not turn a finished deploy into an error. It says so and moves on.
 fn offer_target(target: &Resolved) -> Result<()> {
-    match crate::commands::target::offer_to_save(&target.app.name, &target.server.name, &target.credential.name, &target.path.name) {
+    let route = crate::commands::target::Route {
+        app: &target.app.name,
+        server: &target.server.name,
+        credential: &target.credential.name,
+        path: &target.path.name,
+        build_type: target.build_type.as_deref(),
+    };
+    match crate::commands::target::offer_to_save(&route) {
         Ok(Some(name)) => {
             println!("Saved as target '{name}' - next time: `turnout deploy {name}`.");
             Ok(())
@@ -1424,6 +1513,7 @@ mod tests {
                 path: ".".into(),
                 commands: Default::default(),
                 dist_dir: Some("dist".into()),
+                dists: Default::default(),
                 gateway_port: None,
                 gateway_env: None,
                 env_file: None,
@@ -1460,7 +1550,43 @@ mod tests {
             keep_backups: remote::DEFAULT_KEEP_BACKUPS,
             stand_port: None,
             env_file: None,
+            build_type: None,
         }
+    }
+
+    /// One run cannot send two builds of an app that land in one directory:
+    /// the second would overwrite the first before it goes out. A type of
+    /// its own directory goes, and so does one type to two stands.
+    #[test]
+    fn two_builds_of_one_app_into_one_directory_are_refused() {
+        let typed = |kind: Option<&str>, target: &str| {
+            let mut resolved = a_target("/srv/site", None, None, "http://127.0.0.1:1");
+            resolved.app.commands.insert("build".into(), "vite build".into());
+            resolved.app.commands.insert("build-next".into(), "vite build --mode next".into());
+            resolved.target = Some(target.into());
+            resolved.build_type = kind.map(str::to_string);
+            resolved
+        };
+        let error = check_builds(&[typed(None, "web-prod"), typed(Some("next"), "web-next")])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("the default build and the next build of 'web' both leave dist"), "{error}");
+        assert!(
+            check_builds(&[typed(Some("next"), "web-a"), typed(Some("next"), "web-b")]).is_ok(),
+            "one build, two stands"
+        );
+
+        let mut own = typed(Some("next"), "web-next");
+        own.app.dists.insert("next".into(), "dist-next".into());
+        let mut default = typed(None, "web-prod");
+        default.app.dists.insert("next".into(), "dist-next".into());
+        assert!(
+            check_builds(&[default, own]).is_ok(),
+            "a type with a directory of its own goes beside the default"
+        );
+
+        let unknown = check_builds(&[typed(Some("multi"), "web-multi")]).unwrap_err().to_string();
+        assert!(unknown.contains("web-multi ships the build type 'multi'"), "{unknown}");
     }
 
     /// A service that takes a moment to come up passes; one that never does

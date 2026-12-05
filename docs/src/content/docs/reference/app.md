@@ -20,7 +20,7 @@ You are not asked for a port of either kind. Since v0.18.0 turnout assigns the g
 ## add
 
 ```bash
-turnout app add [NAME] [--path DIR] [--port PORT] [--env-var NAME] [--env-file FILE] [--dev-port PORT] [--dist DIR]
+turnout app add [NAME] [--path DIR] [--port PORT] [--env-var NAME] [--env-file FILE] [--dev-port PORT] [--dist [TYPE=]DIR]...
                 [--command NAME=CMD]... [--server SERVER]...
 ```
 
@@ -31,7 +31,7 @@ turnout app add [NAME] [--path DIR] [--port PORT] [--env-var NAME] [--env-file F
 | `--env-var` | `-e` | Variable that carries the gateway URL to the app's commands (default `VITE_API_URL` for a Vite project, `TURNOUT_GATEWAY_URL` otherwise) |
 | `--env-file` | | Dotenv file turnout keeps in step with the port, relative to the project (default `.env.development.local`) |
 | `--dev-port` | | Port the dev server listens on; assigned from `5100-5199` on the first `dev` when unset, `0` hands it back |
-| `--dist` | `-d` | Build artifact directory, relative to the project path (default `dist` for a Vite project, else whichever of `dist`, `build`, `out`, `public` exists) |
+| `--dist` | `-d` | Build artifact directory, relative to the project path (default `dist` for a Vite project, else whichever of `dist`, `build`, `out`, `public` exists); `TYPE=DIR` for a [build type](#build-types)'s own (repeatable) |
 | `--command` | `-c` | Set a command as `NAME=CMD` (repeatable); overrides detected defaults |
 | `--server` | `-s` | Allow a server for this app (repeatable) |
 
@@ -117,7 +117,7 @@ When the project has a `package.json`, turnout reads its actual `scripts` instea
 | `test` | `test`, `test:unit`, `spec` |
 | `lint` | `lint`, `lint:js`, `eslint` |
 
-So a Vue CLI project whose dev script is `serve` gets `dev -> pnpm serve`, and `turnout dev` just works. Scripts that fill no role are kept under their own name, reachable through [`turnout run`](/turnout/reference/run/):
+So a Vue CLI project whose dev script is `serve` gets `dev -> pnpm serve`, and `turnout dev` just works. A `build:next` script becomes the `build-next` command - the [build type](#build-types) `next`. Scripts that fill no role are kept under their own name, reachable through [`turnout run`](/turnout/reference/run/):
 
 ```bash
 turnout run storybook myapp
@@ -137,7 +137,7 @@ turnout app add api -p ~/dev/api -c "dev=make run" -s staging   # same, short fo
 
 ```bash
 turnout app list          # one line per app: name, path, address, spare port
-turnout app show myapp    # full card: commands, dist, allowed servers
+turnout app show myapp    # full card: commands, dist, build types, allowed servers
 ```
 
 ```
@@ -150,6 +150,19 @@ The address is the one to use and to share; the **spare** is the app's own gatew
 Both take `--json` and print the same fields as JSON - `list` an array of what `show` prints for one. See [JSON output](/turnout/concepts/json-output/).
 
 `show` warns if the project directory no longer exists on disk. Omit the name on a terminal and turnout offers a [picker](/turnout/concepts/pickers/); `edit` and `remove` do the same.
+
+## Build types
+
+```bash
+turnout app edit web --command build-next="pnpm build:next" --dist next=dist-next
+turnout app show web
+#   Dist:     dist
+#   Builds:   next -> dist-next
+```
+
+A command named `build-TYPE` is a build of that type, run by [`turnout build --type TYPE`](/turnout/reference/run/#build-types) and shipped by a [target](/turnout/reference/target/#build-type) that names it. `--dist TYPE=DIR` says what the type leaves when it is not the app's `dist`; a type with no directory of its own leaves `dist`, and `--dist next=` takes the directory away. A directory named for a type with no command of its own makes the type known too: one built elsewhere - by CI - and only deployed from here. `show` lists every type with what it leaves, and says which are built elsewhere; `--json` has `dists` and `build_types`.
+
+A value of `--dist` with `=` in it names a type's directory, the way `--command` names a command: a default directory whose name holds `=` cannot be given this way.
 
 ## edit
 
@@ -169,7 +182,7 @@ turnout app edit myapp --add-server prod --rm-server staging
 | `--env-var` | `-e` | Variable that carries the gateway URL to the app's commands (default `TURNOUT_GATEWAY_URL`) |
 | `--env-file` | | Dotenv file turnout keeps in step with the port, relative to the project (default `.env.development.local`) |
 | `--dev-port` | | Port the dev server listens on; assigned from `5100-5199` on the first `dev` when unset, `0` hands it back |
-| `--dist` | `-d` | Build artifact directory, relative to the project path |
+| `--dist` | `-d` | Build artifact directory, relative to the project path; `TYPE=DIR` for a [build type](#build-types)'s own, `TYPE=` to remove that (repeatable) |
 | `--command` | `-c` | Set a command as `NAME=CMD`, or `NAME=` to remove it (repeatable) |
 | `--add-server` | `-a` | Allow a server (repeatable) |
 | `--rm-server` | `-r` | Disallow a server (repeatable); emptying the allow-list this way is refused - see `--any-server` |

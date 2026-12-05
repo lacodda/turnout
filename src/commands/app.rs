@@ -24,7 +24,7 @@ pub fn run(command: AppCommand) -> Result<()> {
             dist,
             commands,
             servers,
-        } => add(name, path, port, env_var, env_file, dev_port, dist, commands, servers),
+        } => add(name, path, port, env_var, env_file, dev_port, DistFlags::parse(dist)?, commands, servers),
         AppCommand::List { format } => list(format),
         AppCommand::Show { name, format } => show(&resolve(name, "Show app")?, format),
         AppCommand::Edit {
@@ -46,7 +46,7 @@ pub fn run(command: AppCommand) -> Result<()> {
                 remove: &rm_servers,
                 any: any_server,
             };
-            edit(&name, path, port, env_var, env_file, dev_port, dist, commands, allow)
+            edit(&name, path, port, env_var, env_file, dev_port, DistFlags::parse(dist)?, commands, allow)
         }
         AppCommand::Remove { name, assume_yes } => {
             let name = resolve(name, "Remove app")?;
@@ -63,6 +63,56 @@ fn resolve(name: Option<String>, prompt: &str) -> Result<String> {
     }
 }
 
+/// `--dist`, as given: the default build's directory, and the directories
+/// of build types (`--dist next=dist-next`, `--dist next=` to take one away).
+#[derive(Default)]
+struct DistFlags {
+    default: Option<String>,
+    types: Vec<(String, String)>,
+}
+
+impl DistFlags {
+    /// A value with `=` names a build type's directory - the `--command`
+    /// spelling; one without names the default build's. Each at most once:
+    /// the second of two would silently win.
+    fn parse(given: Vec<String>) -> Result<Self> {
+        let mut flags = Self::default();
+        for value in given {
+            match value.split_once('=') {
+                Some((kind, dir)) => {
+                    crate::model::validate_build_type(kind).map_err(|error| anyhow::anyhow!("--dist {value}: {error:#}"))?;
+                    if flags.types.iter().any(|(given, _)| given == kind) {
+                        bail!("--dist names the build type '{kind}' twice - give it one directory");
+                    }
+                    flags.types.push((kind.to_string(), dir.trim().to_string()));
+                }
+                None if flags.default.is_some() => {
+                    bail!("--dist is given twice for the default build - a build type's directory is --dist TYPE=DIR")
+                }
+                None => flags.default = Some(value),
+            }
+        }
+        Ok(flags)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.default.is_none() && self.types.is_empty()
+    }
+
+    fn apply(self, app: &mut App) {
+        if self.default.is_some() {
+            app.dist_dir = self.default;
+        }
+        for (kind, dir) in self.types {
+            if dir.is_empty() {
+                app.dists.remove(&kind);
+            } else {
+                app.dists.insert(kind, dir);
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn add(
     name: Option<String>,
@@ -71,7 +121,7 @@ fn add(
     env_var: Option<String>,
     env_file: Option<String>,
     dev_port: Option<u16>,
-    dist: Option<String>,
+    dist: DistFlags,
     overrides: Vec<String>,
     servers: Vec<String>,
 ) -> Result<()> {
@@ -81,7 +131,8 @@ fn add(
             env_var: env_var.as_deref(),
             env_file: env_file.as_deref(),
             dev_port,
-            dist: dist.as_deref(),
+            dist: dist.default.as_deref(),
+            dists: &dist.types,
             commands: &overrides,
         };
         return add_described(&dir, described, &flags, &servers);
@@ -114,6 +165,7 @@ fn add(
         path: String::new(),
         commands: BTreeMap::new(),
         dist_dir: None,
+        dists: Default::default(),
         gateway_port: None,
         gateway_env: None,
         env_file: None,
@@ -280,6 +332,7 @@ fn add_described(dir: &Path, described: Described, flags: &described::Flags, ser
             path: path.clone(),
             commands: BTreeMap::new(),
             dist_dir: None,
+            dists: Default::default(),
             gateway_port: None,
             gateway_env: None,
             env_file: None,
@@ -368,6 +421,9 @@ fn described_summary(described: &Described) -> String {
     if let Some(dist) = &described.dist {
         parts.push(format!("dist {dist}"));
     }
+    for (kind, dist) in &described.dists {
+        parts.push(format!("the {kind} build in {dist}"));
+    }
     parts.push(match &described.env_var {
         Some(var) => format!("the gateway's address in {var}"),
         None => "no gateway port".to_string(),
@@ -413,6 +469,11 @@ pub struct AppView {
     pub env_var: String,
     pub env_file: String,
     pub dist: Option<String>,
+    /// What each build type leaves when it is not `dist`, by type.
+    pub dists: BTreeMap<String, String>,
+    /// The build types the app knows: a `build-TYPE` command, or a
+    /// directory named for the type.
+    pub build_types: Vec<String>,
     pub commands: BTreeMap<String, String>,
     /// The servers the app may use; empty means any.
     pub servers: Vec<String>,
@@ -440,6 +501,8 @@ impl AppView {
             env_var: app.gateway_env_name().to_string(),
             env_file: app.env_file_name().to_string(),
             dist: app.dist_dir.clone(),
+            dists: app.dists.clone(),
+            build_types: app.build_types(),
             commands: app.commands.clone(),
             servers: app.servers.clone(),
             described: app.described,
@@ -518,6 +581,24 @@ fn show(name: &str, format: Format) -> Result<()> {
         if let Some(dist) = &app.dist {
             lines.push(format!("  Dist:     {dist}"));
         }
+        if !app.build_types.is_empty() {
+            // Each type with what it runs and what it leaves: a type with no
+            // command of its own is built elsewhere and only deployed.
+            let types: Vec<String> = app
+                .build_types
+                .iter()
+                .map(|kind| {
+                    let leaves = app.dists.get(kind).or(app.dist.as_ref()).map_or("no directory yet", String::as_str);
+                    let runs = if app.commands.contains_key(&crate::model::build_command(Some(kind))) {
+                        ""
+                    } else {
+                        ", built elsewhere"
+                    };
+                    format!("{kind} -> {leaves}{runs}")
+                })
+                .collect();
+            lines.push(format!("  Builds:   {}", types.join(", ")));
+        }
         if app.commands.is_empty() {
             lines.push("  Commands: none".to_string());
         } else {
@@ -549,7 +630,7 @@ fn edit(
     env_var: Option<String>,
     env_file: Option<String>,
     dev_port: Option<u16>,
-    dist: Option<String>,
+    dist: DistFlags,
     overrides: Vec<String>,
     allow: AllowList,
 ) -> Result<()> {
@@ -561,7 +642,7 @@ fn edit(
         && env_var.is_none()
         && env_file.is_none()
         && dev_port.is_none()
-        && dist.is_none()
+        && dist.is_empty()
         && overrides.is_empty()
         && allow.is_empty();
 
@@ -601,7 +682,8 @@ fn edit(
             env_var: env_var.as_deref(),
             env_file: env_file.as_deref(),
             dev_port,
-            dist: dist.as_deref(),
+            dist: dist.default.as_deref(),
+            dists: &dist.types,
             commands: &overrides,
         };
         described::refuse_flags(&described, &flags)?;
@@ -714,7 +796,7 @@ fn apply_flags(
     env_var: Option<String>,
     env_file: Option<String>,
     dev_port: Option<u16>,
-    dist: Option<String>,
+    dist: DistFlags,
     overrides: &[String],
     allow: AllowList,
 ) -> Result<()> {
@@ -740,9 +822,7 @@ fn apply_flags(
     if let Some(env_file) = env_file {
         app.env_file = Some(validate_env_file(env_file)?);
     }
-    if dist.is_some() {
-        app.dist_dir = dist;
-    }
+    dist.apply(app);
     apply_overrides(&mut app.commands, overrides)?;
     allow.apply(app, known)
 }

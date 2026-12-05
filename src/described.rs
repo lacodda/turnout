@@ -48,6 +48,10 @@ pub struct Described {
     /// What a build leaves and a deploy uploads, relative to the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dist: Option<String>,
+    /// What a build type leaves when it is not `dist`, by type - the type of
+    /// the command `build-next` is `next`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dists: BTreeMap<String, String>,
     /// The variable the app reads its backend's address from. Naming one is
     /// what gives the app a gateway port: a project that names none talks to
     /// its stand directly, and a port would only write a dotenv file into a
@@ -144,6 +148,10 @@ impl Described {
         }
         if let Some(dist) = &self.dist {
             inside(&format!("`dist` '{dist}'"), dist)?;
+        }
+        for (kind, dist) in &self.dists {
+            crate::model::validate_build_type(kind).map_err(|error| anyhow::anyhow!("`dists`: {error:#}"))?;
+            inside(&format!("`dists.{kind}` '{dist}'"), dist)?;
         }
         if let Some(var) = &self.env_var {
             crate::commands::app::validate_env_name(var.clone()).map_err(|error| anyhow::anyhow!("`env_var`: {error:#}"))?;
@@ -256,6 +264,7 @@ pub fn apply(app: &mut App) {
         app.commands.insert(name.clone(), line.clone());
     }
     app.dist_dir = described.dist.clone();
+    app.dists = described.dists.clone();
     app.gateway_env = described.env_var.clone();
     app.env_file = described.env_file.clone();
     if described.env_var.is_none() {
@@ -275,6 +284,7 @@ pub fn catalog_part(app: &App) -> App {
         return kept;
     }
     kept.dist_dir = None;
+    kept.dists.clear();
     kept.gateway_env = None;
     kept.env_file = None;
     if let Some(Description::Read(described)) = &app.description {
@@ -294,6 +304,9 @@ pub struct Flags<'a> {
     pub env_file: Option<&'a str>,
     pub dev_port: Option<u16>,
     pub dist: Option<&'a str>,
+    /// `--dist TYPE=DIR`, as given: a build type's directory, or `TYPE=` to
+    /// take it away.
+    pub dists: &'a [(String, String)],
     pub commands: &'a [String],
 }
 
@@ -313,6 +326,18 @@ pub fn refuse_flags(described: &Described, flags: &Flags) -> Result<()> {
         if let Some(given) = given.filter(|given| Some(given.trim()) != file) {
             let says = file.map_or_else(|| "says none".to_string(), |file| format!("says '{file}'"));
             bail!("{flag} {given} is the project's to say, and the {FILE} of '{}' {says} - {edit}", described.name);
+        }
+    }
+    for (kind, given) in flags.dists {
+        // An empty value takes the directory away: the same as a file that
+        // names none, which cannot name an empty one.
+        let file = described.dists.get(kind);
+        if file.map_or("", String::as_str) != given.trim() {
+            let says = file.map_or_else(|| "names none".to_string(), |file| format!("says '{file}'"));
+            bail!(
+                "--dist {kind}={given} is the project's to say, and the {FILE} of '{}' {says} for the build type '{kind}' - {edit}",
+                described.name
+            );
         }
     }
     if let (Some(given), Some(pinned)) = (flags.dev_port, described.dev_port)
@@ -391,6 +416,7 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .into(),
             dist_dir: Some("old".into()),
+            dists: Default::default(),
             gateway_port: Some(7104),
             gateway_env: Some("OLD".into()),
             env_file: None,
@@ -449,6 +475,8 @@ mod tests {
             (r#"{"name": "x", "commands": {"my dev": "x"}}"#, "not a command name"),
             (r#"{"name": "x", "dist": "../out"}"#, "`dist`"),
             (r#"{"name": "x", "dist": "/abs"}"#, "`dist`"),
+            (r#"{"name": "x", "dists": {"next": "../out"}}"#, "`dists.next`"),
+            (r#"{"name": "x", "dists": {"my next": "out"}}"#, "not a build type"),
             (r#"{"name": "x", "env_var": "1X"}"#, "`env_var`"),
             (r#"{"name": "x", "env_file": ".env.local"}"#, "without `env_var`"),
             (r#"{"name": "x", "env_var": "X", "env_file": "a/.env"}"#, "`env_file`"),
@@ -498,6 +526,40 @@ mod tests {
         assert_eq!((kept.dist_dir, kept.gateway_env, kept.env_file), (None, None, None));
         assert_eq!(kept.dev_port, Some(5103));
         assert!(kept.described);
+    }
+
+    /// A build type's directory is the project's, as `dist` is: read from
+    /// the file, never kept in the catalog, and a flag saying otherwise is
+    /// refused.
+    #[test]
+    fn a_build_type_s_directory_is_the_file_s() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            r#"{"name": "demo-svc", "commands": {"build-next": "vite build --mode next"}, "dist": "dist", "dists": {"next": "dist-next"}}"#,
+        );
+        let mut app = app(dir.path());
+        app.dists.insert("old".into(), "stale".into());
+        apply(&mut app);
+        assert_eq!(app.dist_for(Some("next")), Some("dist-next"));
+        assert_eq!(app.dist_for(Some("multi")), Some("dist"), "a type naming no directory leaves dist");
+        assert_eq!(app.dist_for(None), Some("dist"));
+        assert_eq!(app.build_types(), ["next"], "the catalog's own directory is gone with the rest of its dist");
+        assert!(catalog_part(&app).dists.is_empty(), "and none is copied into the catalog");
+
+        let described = app.described_by().unwrap();
+        let refused = |dists: &[(String, String)]| refuse_flags(described, &Flags { dists, ..Flags::default() });
+        assert!(refused(&[("next".into(), "out".into())]).unwrap_err().to_string().contains("--dist next=out"));
+        assert!(
+            refused(&[("next".into(), "".into())]).is_err(),
+            "taking the file's directory away is saying otherwise"
+        );
+        assert!(refused(&[("next".into(), "dist-next".into())]).is_ok(), "saying the same passes");
+        assert!(
+            refused(&[("multi".into(), "".into())]).is_ok(),
+            "no directory is what the file says of multi too"
+        );
+        assert!(refused(&[("multi".into(), "out".into())]).unwrap_err().to_string().contains("names none"));
     }
 
     #[test]
@@ -658,7 +720,7 @@ mod tests {
     fn the_published_schema_names_the_keys_turnout_reads() {
         let schema: serde_json::Value = serde_json::from_str(include_str!("../docs/public/turnout.schema.json")).unwrap();
         let every: Described = serde_json::from_str(
-            r#"{"$schema": "s", "name": "x", "commands": {"dev": "x"}, "dist": "d", "env_var": "V", "env_file": "f",
+            r#"{"$schema": "s", "name": "x", "commands": {"dev": "x"}, "dist": "d", "dists": {"next": "n"}, "env_var": "V", "env_file": "f",
                 "dev_port": 1, "stand": {"port": 1, "restart": "r", "health": "/", "image": "i", "seed": "s",
                 "secrets": {".env": ["A"]}}}"#,
         )

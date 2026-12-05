@@ -155,6 +155,11 @@ pub struct Record {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<Commit>,
+    /// The build type that went out, `None` for the default build (v1.6.0):
+    /// with the version and the commit, what the build was. No registry of
+    /// builds beside this - the history is where a build's version lives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart: Option<Restart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -526,6 +531,7 @@ pub(crate) mod tests {
             error: None,
             version: None,
             commit: None,
+            build_type: None,
             restart: None,
             check: None,
             build: build.map(str::to_string),

@@ -30,6 +30,11 @@ use anyhow::{Context, Result, bail};
 
 /// The schema this build reads and writes.
 ///
+/// 10 since v1.6.0: a target can ship a build type of its app - what
+/// `build-TYPE` builds - and an app can name the directory each type leaves.
+/// Nothing is rewritten, but an older turnout would deploy the default build
+/// to a target meant for another, and upload the default build's directory.
+///
 /// 9 since v1.5.0: an app can be described by its project's `turnout.json`,
 /// and the catalog then keeps only what the file cannot know - no commands
 /// the file names, no dist, no variable. Nothing is rewritten, but an older
@@ -65,7 +70,7 @@ use anyhow::{Context, Result, bail};
 /// 3 since v0.11.0: the deploy target is a named entity in `targets.json`, and
 /// the server's own `deploy` map - which held the app-to-path relationship - is
 /// gone (ADR 0013).
-pub const CURRENT_VERSION: u32 = 9;
+pub const CURRENT_VERSION: u32 = 10;
 
 /// The oldest schema a migration reads. Schema 1 is refused instead
 /// ([`refuse_schema_1`]), and `setup` is the way out of it.
@@ -136,6 +141,12 @@ const STEPS: &[Step] = &[
     Step {
         from: 8,
         describes: "an app can be described by its project's turnout.json - an older turnout will refuse these settings rather than read such an app without its commands",
+        apply: nothing_to_rewrite,
+        rewrites: false,
+    },
+    Step {
+        from: 9,
+        describes: "a target can ship a build type of its app - an older turnout will refuse these settings rather than deploy the default build in its place",
         apply: nothing_to_rewrite,
         rewrites: false,
     },
@@ -242,6 +253,7 @@ fn targets_from_server_deploy(dir: &Path) -> Result<()> {
                 health: None,
                 keep_backups: None,
                 env_file: None,
+                build_type: None,
             });
         }
     }

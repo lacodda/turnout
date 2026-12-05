@@ -155,9 +155,12 @@ pub enum Command {
         /// Target or app name; the app of the current directory when omitted
         name: Option<String>,
     },
-    /// Run the app's `build` command
+    /// Run the app's `build` command, or with --type the `build-TYPE` one
     Build {
         app: Option<String>,
+        /// Build this type instead of the default: runs the app's `build-TYPE` command
+        #[arg(short, long = "type", value_name = "TYPE")]
+        r#type: Option<String>,
         #[command(flatten)]
         console: Console,
     },
@@ -323,6 +326,9 @@ pub enum Command {
         /// Skip the build step
         #[arg(short = 'n', long)]
         no_build: bool,
+        /// Ship this build type for this run instead of the target's: what `build-TYPE` builds, from the type's directory
+        #[arg(short = 't', long, value_name = "TYPE")]
+        build_type: Option<String>,
         /// Back up the remote directory before touching it
         #[arg(short, long)]
         backup: bool,
@@ -360,6 +366,9 @@ pub enum Command {
         /// Watch the sources instead: build on every change, and deploy only a green build
         #[arg(short, long)]
         build: bool,
+        /// Watch and ship this build type instead of the target's
+        #[arg(short = 't', long, value_name = "TYPE")]
+        build_type: Option<String>,
         /// Stay in this terminal instead of the background; Ctrl+C ends the watch
         #[arg(long)]
         foreground: bool,
@@ -559,6 +568,8 @@ pub enum CompleteKind {
     Openable,
     /// Command names defined across all apps - what `run` accepts
     Commands,
+    /// Build types across all apps - what `build --type` and `--build-type` accept
+    Builds,
     /// Tunnels with a record - what `tunnel stop` accepts
     Tunnels,
 }
@@ -942,6 +953,9 @@ pub enum TargetCommand {
         /// Write the app's variables for this server (`turnout env`) into this file on every deploy - relative to the deploy directory, or absolute
         #[arg(long, value_name = "FILE")]
         env_file: Option<String>,
+        /// Ship this build type of the app: what its `build-TYPE` command builds (default: the `build` command)
+        #[arg(short = 't', long, value_name = "TYPE")]
+        build_type: Option<String>,
     },
     /// List targets
     List {
@@ -976,6 +990,9 @@ pub enum TargetCommand {
         /// Write the app's variables for this server (`turnout env`) into this file on every deploy; empty stops writing it
         #[arg(long, value_name = "FILE")]
         env_file: Option<String>,
+        /// Ship this build type of the app; empty ships the default build
+        #[arg(short = 't', long, value_name = "TYPE")]
+        build_type: Option<String>,
     },
     /// Rename a target
     Rename {
@@ -1015,9 +1032,9 @@ pub enum AppCommand {
         /// Port the dev server listens on (default: assigned from 5100-5199 on the first `dev`)
         #[arg(long = "dev-port", value_name = "PORT")]
         dev_port: Option<u16>,
-        /// Build artifact directory, relative to the project path
-        #[arg(short, long)]
-        dist: Option<String>,
+        /// Build artifact directory, relative to the project path; TYPE=DIR for a build type's own (repeatable)
+        #[arg(short, long, value_name = "DIR")]
+        dist: Vec<String>,
         /// Set a command as NAME=CMD (repeatable); overrides detected defaults
         #[arg(short = 'c', long = "command", value_name = "NAME=CMD")]
         commands: Vec<String>,
@@ -1055,8 +1072,9 @@ pub enum AppCommand {
         /// Port the dev server listens on; 0 lets the next `dev` assign one
         #[arg(long = "dev-port", value_name = "PORT")]
         dev_port: Option<u16>,
-        #[arg(short, long)]
-        dist: Option<String>,
+        /// Build artifact directory, relative to the project path; TYPE=DIR for a build type's own, TYPE= to remove that (repeatable)
+        #[arg(short, long, value_name = "DIR")]
+        dist: Vec<String>,
         /// Set a command as NAME=CMD, or NAME= to remove it (repeatable)
         #[arg(short = 'c', long = "command", value_name = "NAME=CMD")]
         commands: Vec<String>,

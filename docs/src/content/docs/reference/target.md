@@ -25,7 +25,7 @@ Before v0.11.0 this relationship lived inside the server as a map from app to pa
 ```bash
 turnout target add [NAME] [--app APP] [--server SERVER] [--credential NAME] [--path NAME]
                           [--url URL] [--health URL | --health-command CMD] [--health-wait SECS]
-                          [--keep-backups N] [--env-file FILE]
+                          [--keep-backups N] [--env-file FILE] [--build-type TYPE]
 ```
 
 | Flag | Short | Description |
@@ -40,6 +40,7 @@ turnout target add [NAME] [--app APP] [--server SERVER] [--credential NAME] [--p
 | `--health-wait` | | How long the check keeps asking, in seconds (default 60) |
 | `--keep-backups` | | How many backups of its deploy directory the stand keeps (default 5) - see [Backups](#backups) |
 | `--env-file` | | Write the app's variables for this server into this file on every deploy - see [Env file](#env-file) |
+| `--build-type` | `-t` | Ship this build type of the app instead of its default build - see [Build type](#build-type) |
 
 Anything missing is asked for on a terminal, with the server's own credential pre-selected. Every part must already exist: a target names entities, it does not create them. An app with an [allow-list](/turnout/reference/app/) is held to it - the server has to be on the list.
 
@@ -49,7 +50,7 @@ Anything missing is asked for on a terminal, with the server's own credential pr
 
 ```bash
 turnout target list          # name, app -> server, credential and path
-turnout target show myapp-prod   # full card: the directory files land in, the address, the health check, the backups kept, the env file
+turnout target show myapp-prod   # full card: the build it ships, the directory files land in, the address, the health check, the backups kept, the env file
 ```
 
 Both take `--json` and print the same fields as JSON - `list` an array of what `show` prints for one. See [JSON output](/turnout/concepts/json-output/).
@@ -77,6 +78,7 @@ turnout target edit myapp-prod                  # interactive wizard
 | `--health-wait` | | How long the check keeps asking; keeps the probe as it is |
 | `--keep-backups` | | How many backups the stand keeps |
 | `--env-file` | | The file a deploy writes the app's variables into; empty stops writing it |
+| `--build-type` | `-t` | The build type it ships; empty ships the default build |
 
 Each health flag changes its own part: a new probe keeps the wait, a wait keeps the probe. A wait with no check to belong to is refused rather than dropped.
 
@@ -139,6 +141,19 @@ With an env file, every deploy of the target writes the variables [`turnout env`
 No file is written unless a target asks for one. A deploy directory is often a web root, and a `.env` put there unasked would be served to whoever requests it: for a site, name a file outside the directory, or keep the variables out of the stand altogether and let the build bake in what the bundle needs.
 
 `show` prints the file, and `--json` carries it as `env_file` - `null` when none is written.
+
+## Build type
+
+An app can build in more than one way - `build` for the release, `build-next` for what a stand tries out (see [build types](/turnout/reference/run/#build-types)). A target ships one of them:
+
+```bash
+turnout target add web-next --app web --server staging --path web-next --build-type next
+turnout deploy web-next          # runs `build-next`, uploads what it leaves
+```
+
+The deploy runs the type's command and uploads the type's directory - its own when the app names one (`--dist next=dist-next`), the app's `dist` otherwise. A type the app does not know is refused when the target is made: a `build-next` command, or a directory named for `next` (a type built elsewhere and only deployed from here), is what makes it known. `target show` says which build the target ships and where it is taken from; [`turnout doctor`](/turnout/reference/doctor/) reports a target whose type its app no longer knows - a `turnout.json` that dropped it after a `git pull`.
+
+`turnout deploy TARGET --build-type TYPE` ships another type for one run, to the same stand; `--build-type ""` ships the default build.
 
 ## rename
 

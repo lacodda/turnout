@@ -564,6 +564,8 @@ mod tests {
             env_var: "TURNOUT_GATEWAY_URL".into(),
             env_file: ".env.development.local".into(),
             dist: None,
+            dists: BTreeMap::new(),
+            build_types: Vec::new(),
             commands: BTreeMap::new(),
             servers: Vec::new(),
             described: false,

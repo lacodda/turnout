@@ -516,6 +516,7 @@ mod tests {
             path: String::new(),
             commands: BTreeMap::new(),
             dist_dir: None,
+            dists: Default::default(),
             gateway_port,
             gateway_env: None,
             env_file: None,

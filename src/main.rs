@@ -108,7 +108,7 @@ fn main() {
         cli::Command::Cookie { command } => commands::cookie::run(command),
         cli::Command::Dev { app, console, open, with } => commands::exec::run("dev", app, commands::exec::Options { console, open, with }),
         cli::Command::Open { name } => commands::open::run(name),
-        cli::Command::Build { app, console } => commands::exec::run("build", app, commands::exec::Options { console, ..Default::default() }),
+        cli::Command::Build { app, r#type, console } => commands::exec::build(r#type, app, commands::exec::Options { console, ..Default::default() }),
         cli::Command::Test { app, console } => commands::exec::run("test", app, commands::exec::Options { console, ..Default::default() }),
         cli::Command::Lint { app, console } => commands::exec::run("lint", app, commands::exec::Options { console, ..Default::default() }),
         cli::Command::Run {
@@ -170,6 +170,7 @@ fn main() {
             credential,
             path,
             no_build,
+            build_type,
             backup,
             clear,
             no_archive,
@@ -179,7 +180,12 @@ fn main() {
             console,
         } => commands::deploy::run(
             targets,
-            remote::Overrides { server, credential, path },
+            remote::Overrides {
+                server,
+                credential,
+                path,
+                build_type,
+            },
             commands::deploy::Flags {
                 no_build,
                 backup,
@@ -197,11 +203,17 @@ fn main() {
             credential,
             path,
             build,
+            build_type,
             foreground,
             log,
         } => commands::watch::run(commands::watch::Spec {
             target,
-            overrides: remote::Overrides { server, credential, path },
+            overrides: remote::Overrides {
+                server,
+                credential,
+                path,
+                build_type,
+            },
             build,
             foreground,
             log,
@@ -218,14 +230,32 @@ fn main() {
                     format,
                 }),
             ..
-        } => commands::backup::prune(target, remote::Overrides { server, credential, path }, keep, format),
+        } => commands::backup::prune(
+            target,
+            remote::Overrides {
+                server,
+                credential,
+                path,
+                ..Default::default()
+            },
+            keep,
+            format,
+        ),
         cli::Command::Backup {
             command: None,
             target,
             server,
             credential,
             path,
-        } => commands::backup::backup(target, remote::Overrides { server, credential, path }),
+        } => commands::backup::backup(
+            target,
+            remote::Overrides {
+                server,
+                credential,
+                path,
+                ..Default::default()
+            },
+        ),
         cli::Command::History {
             name,
             limit,
@@ -244,7 +274,12 @@ fn main() {
             json,
         } => commands::backup::restore(
             target,
-            remote::Overrides { server, credential, path },
+            remote::Overrides {
+                server,
+                credential,
+                path,
+                ..Default::default()
+            },
             from,
             list.then_some(cli::Format { json }),
         ),

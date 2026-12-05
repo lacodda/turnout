@@ -6,7 +6,7 @@ sidebar:
 ---
 
 ```bash
-turnout watch [TARGET] [-s SERVER] [-C CREDENTIAL] [-p PATH] [-b] [--foreground]
+turnout watch [TARGET] [-s SERVER] [-C CREDENTIAL] [-p PATH] [-b] [-t TYPE] [--foreground]
 ```
 
 Keeps a stand on the app's newest build: every time the build changes, it is [deployed](/turnout/reference/deploy/) to the target - only the files that changed - and a [notification](/turnout/concepts/notifications/) says how it went. The watch runs in the background, as a [job](/turnout/concepts/background-jobs/), until it is stopped.
@@ -31,22 +31,23 @@ It shows in [`ps`](/turnout/reference/ps/) as `myapp watch`, [`logs`](/turnout/r
 | `--credential` | `-C` | Credential to use instead of the target's (the server's when there is no target) |
 | `--path` | `-p` | Named path to use instead of the target's (picked on a terminal when there is no target) |
 | `--build` | `-b` | Watch the sources instead: build on every change, and deploy only a green build |
+| `--build-type` | `-t` | Watch and ship this [build type](/turnout/reference/run/#build-types) instead of the target's |
 | `--foreground` | | Stay in this terminal instead of the background; Ctrl+C ends the watch |
 
 `TARGET` is read as `deploy` reads it: a [target](/turnout/reference/target/), or an app to use its target on the bound server; with none, the app of the current directory. One watch per app, to one target: the same change going to two stands at once is a decision for a person, not for a file being saved.
 
 ## What it watches
 
-**The build, by default** - the app's artifact directory (`--dist`). Whatever writes it - [`turnout build`](/turnout/reference/run/), a bundler's own `--watch`, an IDE - the stand gets it:
+**The build, by default** - the app's artifact directory (`--dist`), or the directory of the [build type](/turnout/reference/target/#build-type) the target ships. Whatever writes it - [`turnout build`](/turnout/reference/run/), a bundler's own `--watch`, an IDE - the stand gets it:
 
 ```bash
 turnout watch myapp-stage
 pnpm vite build --watch        # every rebuild goes to the stand
 ```
 
-While `turnout build` of the app runs, the watch waits for it, and a build that fails is not deployed: what it left in the directory is half a build. A build run some other way gives no such word, so the watch goes by the files alone.
+While `turnout build` of the app runs - `turnout build --type TYPE` for a type - the watch waits for it, and a build that fails is not deployed: what it left in the directory is half a build. A build run some other way gives no such word, so the watch goes by the files alone.
 
-**The sources, with `--build`.** The watch builds the app itself whenever a source changes, and deploys only a green build; a red one is a notification with the line that says why, and nothing is sent. The sources are what git tracks or would track - an ignored file, `node_modules` and the artifact directory never count, nor does the dotenv file turnout writes - the same list the deploy's [stale-build warning](/turnout/reference/deploy/#a-build-older-than-its-sources) reads. The build gets the stand's [variables](/turnout/reference/deploy/#the-apps-variables), as a deploy's build always does.
+**The sources, with `--build`.** The watch builds the app itself - the target's build type, `build-TYPE` - whenever a source changes, and deploys only a green build; a red one is a notification with the line that says why, and nothing is sent. The sources are what git tracks or would track - an ignored file, `node_modules` and the artifact directory never count, nor does the dotenv file turnout writes - the same list the deploy's [stale-build warning](/turnout/reference/deploy/#a-build-older-than-its-sources) reads. The build gets the stand's [variables](/turnout/reference/deploy/#the-apps-variables), as a deploy's build always does.
 
 ## When a change counts
 

@@ -155,6 +155,7 @@ pub fn run(app_name: Option<String>, server_name: Option<String>) -> Result<()> 
                 health: None,
                 keep_backups: None,
                 env_file: None,
+                build_type: None,
             });
             targets.sort_by(|a, b| a.name.cmp(&b.name));
             name
@@ -292,6 +293,7 @@ mod tests {
             path: "/tmp/web".into(),
             commands: BTreeMap::new(),
             dist_dir: None,
+            dists: Default::default(),
             gateway_port: None,
             gateway_env: None,
             env_file: None,

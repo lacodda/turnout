@@ -34,7 +34,7 @@ export TURNOUT_DETACH=build,deploy     # these two, always
 export TURNOUT_DETACH=all              # every command that can detach
 ```
 
-Names are commands as turnout runs them - `dev`, `build`, `test`, `lint`, `deploy`, or a custom command's own name (`storybook`), with its case. `all` (or `1`, `true`, `yes`, `on`) covers everything; an empty value, `0`, `false`, `no`, `off` or `none` covers nothing. A name that is neither a built-in command nor any app's is reported, rather than silently matching nothing.
+Names are commands as turnout runs them - `dev`, `build`, `test`, `lint`, `deploy`, or a custom command's own name (`storybook`), with its case. `build` covers every [build type](/turnout/reference/run/#build-types) too: `turnout build --type next` goes where `turnout build` goes; `build-next` names that type alone. `all` (or `1`, `true`, `yes`, `on`) covers everything; an empty value, `0`, `false`, `no`, `off` or `none` covers nothing. A name that is neither a built-in command nor any app's is reported, rather than silently matching nothing.
 
 The job still stays in the terminal when:
 

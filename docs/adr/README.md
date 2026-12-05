@@ -46,3 +46,4 @@ Technical decisions that shape turnout, in the order they were made. Format: Con
 | [0040](0040-the-gateway-logs-a-line-and-holds-the-rest.md) | The gateway logs a line per request, and holds the rest in memory | accepted |
 | [0041](0041-an-assistant-reads-turnout-over-mcp.md) | An assistant reads turnout over MCP, and only reads | accepted |
 | [0042](0042-a-project-describes-itself-and-is-read-not-copied.md) | A project describes itself in turnout.json, and the file is read, not copied | accepted |
+| [0043](0043-a-build-type-is-a-build-command-and-a-target-ships-one.md) | A build type is a `build-TYPE` command, and a target ships one | accepted |

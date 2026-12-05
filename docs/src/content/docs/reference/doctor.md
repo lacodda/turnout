@@ -67,7 +67,7 @@ turnout doctor --server [NAME] [--json]
 - **Every stand** in the catalog is probed at once, as [`use`](/turnout/reference/use/) does. One an app is bound to that does not answer is a problem; one nobody uses right now is a warning. A stand whose certificate this machine does not trust is told apart from one that is down.
 - **Every session** of a bound app is checked *now*: see below.
 
-**The catalog** - every binding, server and target names things that exist; password credentials have their password stored; key files are where the credentials say; the SSH agent answers, when a credential signs in through one.
+**The catalog** - every binding, server and target names things that exist, and a target's [build type](/turnout/reference/target/#build-type) is one its app still knows; password credentials have their password stored; key files are where the credentials say; the SSH agent answers, when a credential signs in through one.
 
 ## Is the session alive?
 

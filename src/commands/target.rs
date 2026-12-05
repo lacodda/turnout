@@ -27,7 +27,8 @@ pub fn run(command: TargetCommand) -> Result<()> {
             health,
             keep_backups,
             env_file,
-        } => add(name, Parts { app, server, credential, path }, url, &health, keep_backups, env_file),
+            build_type,
+        } => add(name, Parts { app, server, credential, path }, url, &health, keep_backups, env_file, build_type),
         TargetCommand::List { format } => list(format),
         TargetCommand::Show { name, format } => show(&resolve(name, "Show target")?, format),
         TargetCommand::Edit {
@@ -39,6 +40,7 @@ pub fn run(command: TargetCommand) -> Result<()> {
             health,
             keep_backups,
             env_file,
+            build_type,
         } => {
             let name = resolve(name, "Edit target")?;
             edit(
@@ -53,6 +55,7 @@ pub fn run(command: TargetCommand) -> Result<()> {
                 &health,
                 keep_backups,
                 env_file,
+                build_type,
             )
         }
         TargetCommand::Rename { name, to } => {
@@ -150,7 +153,30 @@ fn env_file_from(file: String) -> Result<Option<String>> {
     Ok(Some(crate::model::normalize_remote_path(&file)))
 }
 
-fn add(name: Option<String>, parts: Parts, url: Option<String>, health: &HealthArgs, keep_backups: Option<u32>, env_file: Option<String>) -> Result<()> {
+/// `--build-type`: a type the app knows, or empty for the default build.
+///
+/// Checked against the app as it reads now - a described app's types are in
+/// its turnout.json, which has to read for the answer to mean anything.
+fn build_type_from(build_type: String, app: &crate::model::App) -> Result<Option<String>> {
+    let build_type = build_type.trim().to_string();
+    if build_type.is_empty() {
+        return Ok(None);
+    }
+    app.ensure_readable()?;
+    app.check_build_type(&build_type)?;
+    Ok(Some(build_type))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add(
+    name: Option<String>,
+    parts: Parts,
+    url: Option<String>,
+    health: &HealthArgs,
+    keep_backups: Option<u32>,
+    env_file: Option<String>,
+    build_type: Option<String>,
+) -> Result<()> {
     let Parts { app, server, credential, path } = parts;
     // Read before anything is asked: a bad flag must fail at once, not after
     // three pickers.
@@ -173,6 +199,7 @@ fn add(name: Option<String>, parts: Parts, url: Option<String>, health: &HealthA
         .iter()
         .find(|a| a.name == app_name)
         .ok_or_else(|| anyhow::anyhow!("no app named '{app_name}' - see `turnout app list`"))?;
+    let build_type = build_type.map(|kind| build_type_from(kind, app)).transpose()?.flatten();
 
     let server_name = match server {
         Some(name) => name,
@@ -234,12 +261,27 @@ fn add(name: Option<String>, parts: Parts, url: Option<String>, health: &HealthA
         health,
         keep_backups,
         env_file,
+        build_type: build_type.clone(),
     });
     targets.sort_by(|a, b| a.name.cmp(&b.name));
     store::save_targets(&targets)?;
     crate::journal::record("target.add", Some(&app_name), Some(&server_name), Some(&name));
-    println!("Target '{name}' added - deploy with `turnout deploy {name}`.");
+    match build_type {
+        Some(kind) => println!("Target '{name}' added, shipping the {kind} build - deploy with `turnout deploy {name}`."),
+        None => println!("Target '{name}' added - deploy with `turnout deploy {name}`."),
+    }
     Ok(())
+}
+
+/// What a deploy with no target behind it went through: what a target saved
+/// from it names.
+pub struct Route<'a> {
+    pub app: &'a str,
+    pub server: &'a str,
+    pub credential: &'a str,
+    pub path: &'a str,
+    /// The build type it shipped, given with `--build-type`.
+    pub build_type: Option<&'a str>,
 }
 
 /// Save a tuple that was just assembled interactively, so the next run has a
@@ -247,7 +289,14 @@ fn add(name: Option<String>, parts: Parts, url: Option<String>, health: &HealthA
 ///
 /// Lives here rather than in `deploy` so that the offer and `target add` write
 /// the same entity through the same generator.
-pub fn offer_to_save(app: &str, server: &str, credential: &str, path: &str) -> Result<Option<String>> {
+pub fn offer_to_save(route: &Route) -> Result<Option<String>> {
+    let Route {
+        app,
+        server,
+        credential,
+        path,
+        build_type,
+    } = *route;
     if !pick::interactive() {
         return Ok(None);
     }
@@ -278,6 +327,7 @@ pub fn offer_to_save(app: &str, server: &str, credential: &str, path: &str) -> R
         health: None,
         keep_backups: None,
         env_file: None,
+        build_type: build_type.map(str::to_string),
     });
     targets.sort_by(|a, b| a.name.cmp(&b.name));
     store::save_targets(&targets)?;
@@ -316,6 +366,11 @@ pub struct TargetView {
     /// The file on the stand a deploy writes the app's variables into, as
     /// the target names it; `null` when it writes none.
     pub env_file: Option<String>,
+    /// The build type the target ships; `null` for the default build.
+    pub build_type: Option<String>,
+    /// What that build leaves - the directory a deploy uploads; `null` when
+    /// the app names none (or is gone).
+    pub dist: Option<String>,
     /// Whether that number is the default rather than the target's own.
     #[serde(skip)]
     keeps_default: bool,
@@ -373,10 +428,12 @@ pub fn views() -> Result<Vec<TargetView>> {
         .map(|target| {
             let path = paths.iter().find(|p| p.name == target.path);
             let server = servers.iter().find(|s| s.name == target.server);
-            let stand = apps.iter().find(|app| app.name == target.app).and_then(|app| app.stand());
-            (target, path, server, stand)
+            let app = apps.iter().find(|app| app.name == target.app);
+            (target, path, server, app)
         })
-        .map(|(target, path, server, stand)| TargetView {
+        .map(|(target, path, server, app)| (app.and_then(|app| app.stand()), app, target, path, server))
+        .map(|(stand, app, target, path, server)| TargetView {
+            dist: app.and_then(|app| app.dist_for(target.build_type.as_deref())).map(str::to_string),
             dir: path.map(|p| p.dir.clone()),
             address: server.map(|server| target.address(server, stand)),
             health: target.health_check(stand).map(HealthView::from),
@@ -395,6 +452,7 @@ pub fn views() -> Result<Vec<TargetView>> {
             keep_backups: target.keep_backups.unwrap_or(crate::remote::DEFAULT_KEEP_BACKUPS),
             keeps_default: target.keep_backups.is_none(),
             env_file: target.env_file,
+            build_type: target.build_type,
         })
         .collect())
 }
@@ -408,8 +466,9 @@ fn list(format: Format) -> Result<()> {
         let lines: Vec<String> = targets
             .iter()
             .map(|target| {
+                let ships = target.build_type.as_ref().map(|kind| format!(", the {kind} build")).unwrap_or_default();
                 format!(
-                    "{:width$}  {} -> {}  ({}@, {})",
+                    "{:width$}  {} -> {}  ({}@, {}{ships})",
                     target.name, target.app, target.server, target.credential, target.path
                 )
             })
@@ -426,6 +485,12 @@ fn show(name: &str, format: Format) -> Result<()> {
             format!("  App:        {}", target.app),
             format!("  Server:     {}", target.server),
             format!("  Logs in as: {}", target.credential),
+            match (&target.build_type, &target.dist) {
+                (Some(kind), Some(dist)) => format!("  Ships:      the {kind} build, from {dist}"),
+                (Some(kind), None) => format!("  Ships:      the {kind} build - the app names no directory for it"),
+                (None, Some(dist)) => format!("  Ships:      the default build, from {dist}"),
+                (None, None) => "  Ships:      the default build - the app names no directory for it".to_string(),
+            },
             match &target.dir {
                 Some(dir) => format!("  Lands in:   {} ({dir})", target.path),
                 None => format!("  Lands in:   {} (missing from the catalog)", target.path),
@@ -483,7 +548,16 @@ fn show(name: &str, format: Format) -> Result<()> {
     })
 }
 
-fn edit(name: &str, parts: Parts, url: Option<String>, health: &HealthArgs, keep_backups: Option<u32>, env_file: Option<String>) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn edit(
+    name: &str,
+    parts: Parts,
+    url: Option<String>,
+    health: &HealthArgs,
+    keep_backups: Option<u32>,
+    env_file: Option<String>,
+    build_type: Option<String>,
+) -> Result<()> {
     // The app is not editable: a target that changes which app it deploys is
     // a different route.
     let Parts { server, credential, path, .. } = parts;
@@ -494,7 +568,27 @@ fn edit(name: &str, parts: Parts, url: Option<String>, health: &HealthArgs, keep
     let check = health.any().then(|| health_from(targets[index].health.clone(), health)).transpose()?;
     let keep_backups = keep_backups.map(|keep| keep_from(keep, name)).transpose()?;
     let env_file = env_file.map(env_file_from).transpose()?;
-    if server.is_none() && credential.is_none() && path.is_none() && url.is_none() && check.is_none() && keep_backups.is_none() && env_file.is_none() {
+    let build_type = match build_type {
+        Some(kind) => {
+            let app_name = &targets[index].app;
+            let apps = store::load_apps()?;
+            let app = apps
+                .iter()
+                .find(|a| &a.name == app_name)
+                .ok_or_else(|| anyhow::anyhow!("target '{name}' names app '{app_name}', which is not in the catalog"))?;
+            Some(build_type_from(kind, app)?)
+        }
+        None => None,
+    };
+    if server.is_none()
+        && credential.is_none()
+        && path.is_none()
+        && url.is_none()
+        && check.is_none()
+        && keep_backups.is_none()
+        && env_file.is_none()
+        && build_type.is_none()
+    {
         pick::ensure_interactive("nothing to change: pass flags to edit non-interactively")?;
         let apps = store::load_apps()?;
         let app = apps
@@ -553,6 +647,9 @@ fn edit(name: &str, parts: Parts, url: Option<String>, health: &HealthArgs, keep
         }
         if let Some(env_file) = env_file {
             target.env_file = env_file;
+        }
+        if let Some(build_type) = build_type {
+            target.build_type = build_type;
         }
     }
     store::save_targets(&targets)?;

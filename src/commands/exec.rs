@@ -41,21 +41,31 @@ pub struct Options {
     pub with: Vec<String>,
 }
 
+/// Whether a command finishes rather than serves: a build of any type,
+/// `test` and `lint`. These run under a loader until they end, and without
+/// the gateway's address or the stand's variables - a variable in the
+/// process environment overrides every dotenv file whatever the mode, and a
+/// bundle built here must not bake in localhost or the stand this machine
+/// happens to point at. A build type is a build like the default one:
+/// `build-next` runs exactly as `build` does (v1.6.0).
+pub(crate) fn finishes(command_name: &str) -> bool {
+    crate::model::is_build(command_name) || matches!(command_name, "test" | "lint")
+}
+
 /// The variables a command of `app` runs with, besides the ones turnout sets
 /// itself: what `turnout env` holds for the stand the app points at, then
 /// what `--with` brings for this run, a later one winning a name.
 ///
-/// Not for `build`, `test` or `lint`, for the reason the gateway's address is
-/// not: a variable in the process environment overrides every dotenv file,
-/// and a bundle built here must not bake in the stand this machine happens to
-/// point at. The build a deploy runs gets the variables of the stand it goes
-/// to instead.
+/// What `turnout env` holds is not for a command that [`finishes`], for the
+/// reason the gateway's address is not; the build a deploy runs gets the
+/// variables of the stand it goes to instead. What `--with` brings is the
+/// run's own, typed for it, and reaches every command - a `build-next` that
+/// was given a token before it became a build keeps getting it.
 fn stand_variables(app: &App, command_name: &str, with: &[String]) -> Result<Vec<(String, String)>> {
-    if matches!(command_name, "build" | "test" | "lint") {
-        return Ok(Vec::new());
-    }
     let mut variables = Vec::new();
-    if let Some(server) = store::load_state()?.bindings.get(&app.name) {
+    if !finishes(command_name)
+        && let Some(server) = store::load_state()?.bindings.get(&app.name)
+    {
         let stored = crate::envset::values(&app.name, server)?;
         if !stored.is_empty() {
             let plural = if stored.len() == 1 { "" } else { "s" };
@@ -70,6 +80,16 @@ fn stand_variables(app: &App, command_name: &str, with: &[String]) -> Result<Vec
     }
     variables.extend(brought);
     Ok(variables)
+}
+
+/// `turnout build`: the app's default build, or with `--type` its
+/// `build-TYPE` - the same run `turnout run build-TYPE` makes.
+pub fn build(build_type: Option<String>, app_name: Option<String>, options: Options) -> Result<()> {
+    let build_type = build_type.filter(|kind| !kind.trim().is_empty());
+    if let Some(kind) = &build_type {
+        crate::model::validate_build_type(kind)?;
+    }
+    run(&crate::model::build_command(build_type.as_deref()), app_name, options)
 }
 
 /// Run a named command of an app in its project directory.
@@ -97,11 +117,7 @@ pub fn run(command_name: &str, app_name: Option<String>, options: Options) -> Re
     }
     let app = &apps[index];
     let Some(command_line) = app.commands.get(command_name) else {
-        bail!(
-            "app '{0}' has no '{1}' command - add it with `turnout app edit {0} --command {1}=CMD`",
-            app.name,
-            command_name
-        );
+        return Err(missing_command(app, command_name));
     };
     let dir = crate::utils::project_dir(Path::new(&app.path))?;
     let command_line = crate::envfile::substitute(command_line, app)?;
@@ -114,15 +130,14 @@ pub fn run(command_name: &str, app_name: Option<String>, options: Options) -> Re
         clear_dev_port(&app.name, port)?;
     }
     // The gateway address rides along as a variable for `dev` and for any
-    // custom command - but not for `build`, `test` or `lint`. A variable in
-    // the process environment overrides every dotenv file whatever the mode,
-    // and a production bundle must not bake in localhost.
+    // custom command - but not for one that [`finishes`]: a build of any
+    // type, `test` or `lint`.
     //
     // The app's own variables go first: what turnout sets itself - the
     // gateway's address, the dev port - is this machine's, and wins a name.
     let variables = stand_variables(app, command_name, &options.with)?;
     let mut env: Vec<(&str, String)> = variables.iter().map(|(name, value)| (name.as_str(), value.clone())).collect();
-    if !matches!(command_name, "build" | "test" | "lint")
+    if !finishes(command_name)
         && let Some(url) = app.gateway_url()
     {
         env.push((app.gateway_env_name(), url));
@@ -132,7 +147,7 @@ pub fn run(command_name: &str, app_name: Option<String>, options: Options) -> Re
     // command is as likely to be `storybook` as `codegen`, and waiting for a
     // ready signal that never comes costs nothing but the patience above,
     // after which it streams like the old pass-through did.
-    let long_running = !matches!(command_name, "build" | "test" | "lint");
+    let long_running = !finishes(command_name);
     let mode = Mode::resolve(
         if long_running { Mode::UntilReady } else { Mode::Quiet },
         options.console.verbose,
@@ -213,6 +228,26 @@ pub fn run(command_name: &str, app_name: Option<String>, options: Options) -> Re
     std::process::exit(code);
 }
 
+/// What to say when the app has no command by that name - for a build, which
+/// build types it does have, since `--type` is the likely slip.
+fn missing_command(app: &App, command_name: &str) -> anyhow::Error {
+    let add = format!("add it with `turnout app edit {0} --command {command_name}=CMD`", app.name);
+    if crate::model::is_build(command_name) {
+        let types = app
+            .build_types()
+            .into_iter()
+            .filter(|kind| app.commands.contains_key(&crate::model::build_command(Some(kind))))
+            .collect::<Vec<_>>();
+        let has = match (app.commands.contains_key(crate::model::BUILD), types.is_empty()) {
+            (_, true) => String::new(),
+            (true, false) => format!(" - it builds by default and as {}", types.join(", ")),
+            (false, false) => format!(" - it builds as {} (`turnout build {} --type {}`)", types.join(", "), app.name, types[0]),
+        };
+        return anyhow::anyhow!("app '{}' has no '{command_name}' command{has}; {add}", app.name);
+    }
+    anyhow::anyhow!("app '{}' has no '{command_name}' command - {add}", app.name)
+}
+
 /// Make sure nothing else sits on the app's dev port before `dev` starts.
 ///
 /// No job of the app runs - `ensure_free` said so - so whatever listens there
@@ -277,7 +312,10 @@ pub(crate) fn opener(front_door: Option<String>) -> job::OnReady {
 
 /// What the loader calls the job: an action in progress, named after the
 /// command rather than after the shell line, which is already on screen above.
-fn label_for(command_name: &str, app: &str) -> String {
+pub(crate) fn label_for(command_name: &str, app: &str) -> String {
+    if let Some(Some(kind)) = crate::model::build_type_of(command_name) {
+        return format!("Building {app} ({kind})");
+    }
     let verb = match command_name {
         "build" => "Building",
         "test" => "Testing",
@@ -337,5 +375,6 @@ mod tests {
         assert_eq!(label_for("lint", "myapp"), "Linting myapp");
         assert_eq!(label_for("dev", "myapp"), "Starting myapp");
         assert_eq!(label_for("storybook", "myapp"), "Running storybook for myapp");
+        assert_eq!(label_for("build-next", "myapp"), "Building myapp (next)");
     }
 }

@@ -44,12 +44,12 @@ What the file says is the project's: the same for everyone, so it lives in the r
 | --- | --- |
 | the name, and so the address `http://NAME.localhost` | where the clone is |
 | the commands it names | commands of your own, under a name the file does not use |
-| what a build leaves (`dist`) | the gateway port's number |
+| what a build leaves (`dist`, and `dists` per build type) | the gateway port's number |
 | the variable it reads the backend's address from, its dotenv file | the servers the app may use |
 | a pinned dev port | a dev port turnout assigned, when the file pins none |
 | the stand: its port, restart and health path | which server it is on, who logs in, where files land |
 
-`app edit` and `app add` refuse a flag that says otherwise than the file - `--dist`, `--env-var`, `--env-file`, a `--dev-port` the file pins, a `--command` the file names - with the file as the place to change it: the file would win on the next read anyway. A flag that says the same as the file passes, so a script written before the project had its file keeps working. The rest is the flags' as for any app: `--port` (the number, when the file names `env_var`), `--dev-port` (when the file pins none), `--command` under a name of your own, the allowed servers.
+`app edit` and `app add` refuse a flag that says otherwise than the file - `--dist` (and `--dist TYPE=DIR`), `--env-var`, `--env-file`, a `--dev-port` the file pins, a `--command` the file names - with the file as the place to change it: the file would win on the next read anyway. A flag that says the same as the file passes, so a script written before the project had its file keeps working. The rest is the flags' as for any app: `--port` (the number, when the file names `env_var`), `--dev-port` (when the file pins none), `--command` under a name of your own, the allowed servers.
 
 `app show` says the app is described and shows the stand; `--json` has `described`, `stand`, and `unreadable` when the file does not read.
 
@@ -58,8 +58,9 @@ What the file says is the project's: the same for everyone, so it lives in the r
 | Key | What it says |
 | --- | --- |
 | `name` | The app's name in the catalog: lowercase letters, digits and dashes. Required |
-| `commands` | turnout's roles - `dev`, `build`, `test`, `lint` - and any other command by name, run with [`turnout run`](/turnout/reference/run/) |
+| `commands` | turnout's roles - `dev`, `build`, `test`, `lint` - and any other command by name, run with [`turnout run`](/turnout/reference/run/). A command named `build-TYPE` is a [build type](/turnout/reference/run/#build-types): `build-next` is the `next` build |
 | `dist` | What a build leaves and a deploy uploads, relative to the project |
+| `dists` | What a build type leaves when it is not `dist`, by type: `{"next": "dist-next"}`. A type named nowhere here leaves `dist` |
 | `env_var` | The variable the app reads its backend's address from. **Naming one is what gives the app a gateway port**; leave it out for an app that talks to its stand directly |
 | `env_file` | The dotenv file the address is kept in (default `.env.development.local`); needs `env_var` |
 | `dev_port` | The port the dev server is pinned to; leave it out and the first `turnout dev` assigns one |
@@ -70,7 +71,7 @@ What the file says is the project's: the same for everyone, so it lives in the r
 | `stand.seed` | What fills the stand with made-up data for a demonstration - `lyrn stand seed` |
 | `stand.secrets` | Files of the stand's own and the variables each holds, made on the stand and never uploaded - `lyrn stand up` |
 
-`$schema` points an editor at [the schema](https://lacodda.github.io/turnout/turnout.schema.json), which completes the keys and marks a wrong one as you type; turnout reads past it. **A key turnout does not know is refused**, not ignored: a misspelt `helth` would be a stand nobody asks. So are a name that is not a name, a `dist` that leaves the project, an empty command and a health that is not a path - each with the key and the file named.
+`$schema` points an editor at [the schema](https://lacodda.github.io/turnout/turnout.schema.json), which completes the keys and marks a wrong one as you type; turnout reads past it. **A key turnout does not know is refused**, not ignored: a misspelt `helth` would be a stand nobody asks. So are a name that is not a name, a `dist` (or a `dists` entry) that leaves the project, an empty command and a health that is not a path - each with the key and the file named.
 
 A frontend that reads its API's address from `VITE_API_URL`:
 
@@ -85,6 +86,23 @@ A frontend that reads its API's address from `VITE_API_URL`:
 ```
 
 gets a gateway port when it is added and `VITE_API_URL=http://localhost:PORT` written into `.env.local`, exactly as with [`--env-var`](/turnout/reference/app/#how-the-app-learns-the-gateway-address).
+
+A project that builds in more than one way names each build as a command, and the directory of a type that does not leave `dist`:
+
+```json
+{
+  "name": "admin",
+  "commands": {
+    "build": "vite build",
+    "build-next": "vite build --mode next",
+    "build-multi": "vite build --mode multi"
+  },
+  "dist": "dist",
+  "dists": { "next": "dist-next" }
+}
+```
+
+`turnout build --type next` runs the second, a [target](/turnout/reference/target/#build-type) with `--build-type next` ships what it leaves in `dist-next`, and `multi` leaves `dist` like the default build.
 
 ## The stand
 
@@ -114,4 +132,4 @@ A described app whose file is gone (a branch without it), is no longer JSON, has
 
 `turnout app add` in the project of an app added by hand, once the file is there, puts the app under the file: what the file names replaces what the catalog held, and commands under names the file does not use stay. Run again at any time, `app add` says the app is already in the catalog as the file describes it.
 
-The catalog file itself keeps only its part: an app it says is `described` has no commands the file names, no `dist`, no variable. [Export](/turnout/reference/export/) carries the same - the file travels with the project, not with the settings.
+The catalog file itself keeps only its part: an app it says is `described` has no commands the file names, no `dist` or `dists`, no variable. [Export](/turnout/reference/export/) carries the same - the file travels with the project, not with the settings.

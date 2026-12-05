@@ -123,7 +123,9 @@ fn read_scripts(path: &Path) -> Option<Vec<String>> {
 }
 
 /// Map declared scripts onto turnout's roles. A script that fills no role is
-/// still offered under its own name, so `turnout run storybook` works.
+/// still offered under its own name, so `turnout run storybook` works - and a
+/// `build:TYPE` script as the build type it is, `build-TYPE`: npm spells a
+/// family of scripts with a colon, turnout's build types with a dash.
 fn from_scripts(scripts: &[String], kind: ProjectKind) -> BTreeMap<String, String> {
     let Some(prefix) = kind.run_prefix() else {
         return default_commands(kind);
@@ -138,8 +140,17 @@ fn from_scripts(scripts: &[String], kind: ProjectKind) -> BTreeMap<String, Strin
         }
     }
     for script in scripts {
-        if !claimed.contains(&script.as_str()) && !commands.contains_key(script) {
-            commands.insert(script.clone(), format!("{prefix} {script}"));
+        if claimed.contains(&script.as_str()) {
+            continue;
+        }
+        let name = match script.strip_prefix("build:") {
+            Some(kind) if crate::model::validate_build_type(kind).is_ok() && !scripts.iter().any(|s| *s == format!("build-{kind}")) => {
+                crate::model::build_command(Some(kind))
+            }
+            _ => script.clone(),
+        };
+        if !commands.contains_key(&name) {
+            commands.insert(name, format!("{prefix} {script}"));
         }
     }
     commands
@@ -228,6 +239,23 @@ mod tests {
         // Unclaimed scripts stay reachable through `turnout run`.
         assert_eq!(commands.get("storybook").unwrap(), "npm run storybook");
         assert_eq!(commands.get("start").unwrap(), "npm run start");
+    }
+
+    /// The owner's build-server products spell their builds `build:next`
+    /// or `build-next`; either way they arrive as build types.
+    #[test]
+    fn build_scripts_arrive_as_build_types() {
+        let scripts: Vec<String> = ["build", "build:next", "build-multi", "build:"].iter().map(|s| s.to_string()).collect();
+        let commands = from_scripts(&scripts, ProjectKind::Pnpm);
+        assert_eq!(commands["build"], "pnpm build");
+        assert_eq!(commands["build-next"], "pnpm build:next", "a colon becomes the dash of a build type");
+        assert_eq!(commands["build-multi"], "pnpm build-multi");
+        assert_eq!(commands["build:"], "pnpm build:", "no type after the colon is a script like any other");
+
+        let both: Vec<String> = ["build:next", "build-next"].iter().map(|s| s.to_string()).collect();
+        let commands = from_scripts(&both, ProjectKind::Npm);
+        assert_eq!(commands["build-next"], "npm run build-next", "a script of the type's own name keeps it");
+        assert_eq!(commands["build:next"], "npm run build:next");
     }
 
     #[test]
