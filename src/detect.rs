@@ -149,9 +149,7 @@ fn from_scripts(scripts: &[String], kind: ProjectKind) -> BTreeMap<String, Strin
             }
             _ => script.clone(),
         };
-        if !commands.contains_key(&name) {
-            commands.insert(name, format!("{prefix} {script}"));
-        }
+        commands.entry(name).or_insert_with(|| format!("{prefix} {script}"));
     }
     commands
 }
