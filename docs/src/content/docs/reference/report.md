@@ -25,7 +25,7 @@ turnout report --json | jq '.requests[] | select(.failed)'
 ```text
 # turnout report
 
-turnout 1.5.0 · windows x86_64 · 2026-11-28 10:15:02 UTC
+turnout 1.6.0 · windows x86_64 · 2026-11-28 10:15:02 UTC
 
 ## Apps
 

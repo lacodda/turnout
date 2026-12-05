@@ -7,6 +7,18 @@ a version cannot be published below the latest one without making `cargo
 install` and the changelog disagree about what is current. Nothing was withdrawn
 and nothing is missing - the number is simply unused.
 
+## [1.6.0] - 2026-12-05
+
+### Bug Fixes
+- Say what a target ships without calling every build the default
+
+### Build
+- Take pin-project-lite 0.2.19, 0.2.18 was yanked
+
+### Features
+- Give an app build types, and a target the type it ships
+- Ask the wizard where each build type lands
+
 ## [1.5.0] - 2026-12-02
 
 ### Bug Fixes
