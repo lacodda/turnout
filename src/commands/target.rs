@@ -371,6 +371,9 @@ pub struct TargetView {
     /// What that build leaves - the directory a deploy uploads; `null` when
     /// the app names none (or is gone).
     pub dist: Option<String>,
+    /// How to name that directory when the app names none.
+    #[serde(skip)]
+    dist_fix: String,
     /// Whether that number is the default rather than the target's own.
     #[serde(skip)]
     keeps_default: bool,
@@ -418,6 +421,17 @@ impl From<HealthCheck> for HealthView {
     }
 }
 
+/// How to give a build the directory it leaves: a flag, or for an app its
+/// turnout.json describes, the file - where a flag would be refused.
+fn dist_fix(app: &crate::model::App, build_type: Option<&str>) -> String {
+    match (app.described, build_type) {
+        (true, None) => format!("name `dist` in its {}", crate::described::FILE),
+        (true, Some(_)) => format!("name it under `dists` in its {}", crate::described::FILE),
+        (false, None) => format!("turnout app edit {} --dist DIR", app.name),
+        (false, Some(kind)) => format!("turnout app edit {} --dist {kind}=DIR", app.name),
+    }
+}
+
 /// Every target as a view, in catalog order.
 pub fn views() -> Result<Vec<TargetView>> {
     let paths = store::load_paths()?;
@@ -434,6 +448,7 @@ pub fn views() -> Result<Vec<TargetView>> {
         .map(|(target, path, server, app)| (app.and_then(|app| app.stand()), app, target, path, server))
         .map(|(stand, app, target, path, server)| TargetView {
             dist: app.and_then(|app| app.dist_for(target.build_type.as_deref())).map(str::to_string),
+            dist_fix: app.map(|app| dist_fix(app, target.build_type.as_deref())).unwrap_or_default(),
             dir: path.map(|p| p.dir.clone()),
             address: server.map(|server| target.address(server, stand)),
             health: target.health_check(stand).map(HealthView::from),
@@ -487,9 +502,9 @@ fn show(name: &str, format: Format) -> Result<()> {
             format!("  Logs in as: {}", target.credential),
             match (&target.build_type, &target.dist) {
                 (Some(kind), Some(dist)) => format!("  Ships:      the {kind} build, from {dist}"),
-                (Some(kind), None) => format!("  Ships:      the {kind} build - the app names no directory for it"),
-                (None, Some(dist)) => format!("  Ships:      the default build, from {dist}"),
-                (None, None) => "  Ships:      the default build - the app names no directory for it".to_string(),
+                (Some(kind), None) => format!("  Ships:      the {kind} build - the app names no directory it leaves: {}", target.dist_fix),
+                (None, Some(dist)) => format!("  Ships:      the build in {dist}"),
+                (None, None) => format!("  Ships:      nothing yet - the app names no build directory: {}", target.dist_fix),
             },
             match &target.dir {
                 Some(dir) => format!("  Lands in:   {} ({dir})", target.path),
