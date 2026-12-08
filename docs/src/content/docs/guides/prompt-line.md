@@ -8,7 +8,7 @@ sidebar:
 Which stand is this terminal's app talking to? Is the gateway up? Is the dev server still running? `turnout status --short` answers all three in one line, made for a prompt:
 
 ```text
-prod · gw ok · 2 dev
+prod | gw ok | 2 dev
 ```
 
 In an app's directory the stand is that app's; elsewhere it is every stand an app is bound to. When the gateway has noticed something, the stand says it: `prod 502`, `prod down`, `prod login`. The rest of the format is on the [`status`](/turnout/reference/status/#the-prompt-line) page.

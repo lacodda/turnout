@@ -69,7 +69,7 @@ On a terminal the sections have colour and the addresses are links - a click ope
 
 ```text
 $ turnout status --short
-prod · gw ok · 2 dev
+prod | gw ok | 2 dev
 ```
 
 - **the stand** - in an app's directory, the server that app points at (`web unbound` when it points nowhere); elsewhere, every server an app is bound to. A stand the gateway has a signal about says so: `prod 502`, `prod down` when it does not answer, `prod login` when the session lapsed.
@@ -77,7 +77,7 @@ prod · gw ok · 2 dev
 - **the jobs** - running jobs counted by command: `2 dev`, `1 build`.
 - **the tunnels** - `1 tunnel`, `2 tunnels`, and `(1 down)` when a connection is lost - the client that uses it is about to fail.
 
-Nothing to say prints nothing - not even an empty line - so the segment disappears. The line is quick: it reads local files only, never the network, and never checks for updates. Wiring it into starship, tmux and PowerShell: [the prompt line guide](/turnout/guides/prompt-line/).
+The parts are joined by ` | ` and the line is ASCII throughout: PowerShell decodes what it captures from a program in the console's code page, and a non-ASCII separator would arrive garbled under CP866 or 437. Nothing to say prints nothing - not even an empty line - so the segment disappears. The line is quick: it reads local files only, never the network, and never checks for updates. Wiring it into starship, tmux and PowerShell: [the prompt line guide](/turnout/guides/prompt-line/).
 
 ## As JSON
 

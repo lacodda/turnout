@@ -117,7 +117,7 @@ Catalog
   targets      none yet
 ```
 
-The same in one line for your prompt - `second · gw ok` - is [`status --short`](/turnout/guides/prompt-line/); `turnout use -` takes `myshop` back to `main`.
+The same in one line for your prompt - `second | gw ok` - is [`status --short`](/turnout/guides/prompt-line/); `turnout use -` takes `myshop` back to `main`.
 
 ## What the gateway handles for you
 

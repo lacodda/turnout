@@ -4812,13 +4812,13 @@ fn the_gateway_says_when_a_stand_is_down_or_a_session_expired() {
         .args(["status", "--short"])
         .assert()
         .success()
-        .stdout("stand login · gw ok\n");
+        .stdout("stand login | gw ok\n");
 
     for _ in 0..3 {
         assert_eq!(get("/down"), 502);
     }
     wait_until("the stand signal", || signals(dir.path()).len() == 2);
-    turnout(dir.path()).args(["status", "--short"]).assert().success().stdout("stand 502 · gw ok\n");
+    turnout(dir.path()).args(["status", "--short"]).assert().success().stdout("stand 502 | gw ok\n");
     // The stand answers again: that signal goes, the session one stays.
     assert_eq!(get("/echo-cookie"), 200);
     wait_until("the stand to be back", || signals(dir.path()).len() == 1);

@@ -460,7 +460,12 @@ fn recent_section(recent: &[EntryView], now: u64) -> Vec<String> {
 // --- the one line ----------------------------------------------------------------
 
 /// The `--short` line: where things point, whether the gateway carries them,
-/// what runs. `prod · gw ok · 2 dev · 1 tunnel`.
+/// what runs. `prod | gw ok | 2 dev | 1 tunnel`.
+///
+/// ASCII only, separators included. A prompt captures the line, and
+/// PowerShell decodes what it captures from a program in the console's code
+/// page, not UTF-8: under CP866 or 437 a `·` arrived as `┬╖` (kasl, which
+/// shares the prompt line, met it first and moved to ` | `).
 ///
 /// In an app's directory the stand is that app's; elsewhere it is every stand
 /// an app is bound to. A stand the gateway has a signal about says so in its
@@ -534,7 +539,7 @@ pub fn short_line(view: &StatusView, here: Option<&str>) -> String {
             format!("{} tunnel{plural} ({down} down)", view.tunnels.len())
         });
     }
-    parts.join(" · ")
+    parts.join(" | ")
 }
 
 /// A status code as the short line says it.
@@ -633,8 +638,8 @@ mod tests {
             Vec::new(),
             vec![job("web", "dev"), job("admin", "dev")],
         );
-        assert_eq!(short_line(&view, None), "prod · gw ok · 2 dev");
-        assert_eq!(short_line(&view, Some("web")), "prod · gw ok · 2 dev");
+        assert_eq!(short_line(&view, None), "prod | gw ok | 2 dev");
+        assert_eq!(short_line(&view, Some("web")), "prod | gw ok | 2 dev");
     }
 
     /// In an app's directory the stand is that app's; elsewhere, all of them.
@@ -646,8 +651,8 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
-        assert_eq!(short_line(&view, None), "dev, prod · gw off");
-        assert_eq!(short_line(&view, Some("api")), "dev · gw off");
+        assert_eq!(short_line(&view, None), "dev, prod | gw off");
+        assert_eq!(short_line(&view, Some("api")), "dev | gw off");
         assert_eq!(short_line(&view, Some("tool")), "tool unbound");
     }
 
@@ -661,23 +666,23 @@ mod tests {
             vec![signal(Kind::StandDown, "web", "prod", Some(502))],
             Vec::new(),
         );
-        assert_eq!(short_line(&down, None), "dev, prod 502 · gw ok");
-        assert_eq!(short_line(&down, Some("api")), "dev · gw ok", "another stand's trouble is not this app's");
+        assert_eq!(short_line(&down, None), "dev, prod 502 | gw ok");
+        assert_eq!(short_line(&down, Some("api")), "dev | gw ok", "another stand's trouble is not this app's");
         let silent = status(
             vec![app("web", Some("prod"))],
             "running",
             vec![signal(Kind::StandDown, "web", "prod", None)],
             Vec::new(),
         );
-        assert_eq!(short_line(&silent, None), "prod down · gw ok");
+        assert_eq!(short_line(&silent, None), "prod down | gw ok");
         let lapsed = status(
             vec![app("web", Some("prod")), app("admin", Some("prod"))],
             "running",
             vec![signal(Kind::SessionExpired, "web", "prod", Some(401))],
             Vec::new(),
         );
-        assert_eq!(short_line(&lapsed, Some("web")), "prod login · gw ok");
-        assert_eq!(short_line(&lapsed, Some("admin")), "prod · gw ok");
+        assert_eq!(short_line(&lapsed, Some("web")), "prod login | gw ok");
+        assert_eq!(short_line(&lapsed, Some("admin")), "prod | gw ok");
     }
 
     /// Nothing set up, nothing bound, nothing running: nothing to print.
@@ -712,9 +717,24 @@ mod tests {
         };
         let mut view = status(vec![app("web", Some("prod"))], "running", Vec::new(), vec![job("web", "dev")]);
         view.tunnels = vec![tunnel("db", false)];
-        assert_eq!(short_line(&view, None), "prod · gw ok · 1 dev · 1 tunnel");
+        assert_eq!(short_line(&view, None), "prod | gw ok | 1 dev | 1 tunnel");
         view.tunnels.push(tunnel("cache", true));
-        assert_eq!(short_line(&view, None), "prod · gw ok · 1 dev · 2 tunnels (1 down)");
+        assert_eq!(short_line(&view, None), "prod | gw ok | 1 dev | 2 tunnels (1 down)");
         assert_eq!(view.tunnels[1].state, "down");
+    }
+
+    /// The gate for the line a prompt captures: every byte of it ASCII, so a
+    /// console decoding it in CP866 or 437 shows what was written.
+    #[test]
+    fn the_short_line_is_ascii() {
+        let view = status(
+            vec![app("web", Some("prod")), app("api", Some("dev"))],
+            "running",
+            vec![signal(Kind::StandDown, "web", "prod", Some(502))],
+            vec![job("web", "dev")],
+        );
+        let line = short_line(&view, None);
+        assert!(line.contains(" | "), "{line}");
+        assert!(line.is_ascii(), "the short line must be ASCII: {line:?}");
     }
 }
