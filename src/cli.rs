@@ -1020,7 +1020,7 @@ pub enum AppCommand {
         /// Project directory (default: the current one, when it holds a turnout.json and no name is given)
         #[arg(short, long)]
         path: Option<PathBuf>,
-        /// Pin the app's gateway port (default: assigned from 7100-7199 when the app is added)
+        /// Pin the app's gateway port (default: searched from 7100 on when the app is added)
         #[arg(short = 'P', long)]
         port: Option<u16>,
         /// Environment variable that carries the gateway URL to the app's commands (default: TURNOUT_GATEWAY_URL)
@@ -1029,7 +1029,7 @@ pub enum AppCommand {
         /// Dotenv file turnout keeps in step with the port, relative to the project (default: .env.development.local)
         #[arg(long = "env-file", value_name = "FILE")]
         env_file: Option<String>,
-        /// Port the dev server listens on (default: assigned from 5100-5199 on the first `dev`)
+        /// Port the dev server listens on (default: searched from 5100 on at the first `dev`)
         #[arg(long = "dev-port", value_name = "PORT")]
         dev_port: Option<u16>,
         /// Build artifact directory, relative to the project path; TYPE=DIR for a build type's own (repeatable)

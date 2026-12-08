@@ -56,7 +56,7 @@ Refused 1 item(s) this catalog cannot hold:
 An import is the one way into the catalog that does not go through [`app add`](/turnout/reference/app/), so it holds an arriving app to the same rule: every app has a [gateway port](/turnout/reference/app/#ports-turnout-hands-out) of its own.
 
 <!-- historical versions -->
-- An app that **arrives without a gateway port** - from an export written before v0.18.0, when the port was a question you could leave empty - is given one from 7100-7199.
+- An app that **arrives without a gateway port** - from an export written before v0.18.0, when the port was a question you could leave empty - is given one from 7100 on.
 - An app that **arrives on a port an app here already holds** - the other machine handed out the same number - moves to a free one. The app already here keeps its number, because its dotenv file carries it.
 - A **dev port** an app here already uses is dropped from the arriving app; its next `turnout dev` picks a free one.
 <!-- /historical versions -->

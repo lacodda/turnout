@@ -180,7 +180,7 @@ fn add(
     // when there is an address to carry, and `report_env_file` below writes
     // that address the moment the app is saved. `--port` is looked at first -
     // a pinned port needs nothing handed out, and handing one out first made
-    // `app add x --port 8000` fail whenever 7100-7199 was full, with an error
+    // `app add x --port 8000` fail whenever the gateway range was full, with an error
     // telling the user to pin one with `--port`. `--port 0` is an app that
     // wants no listener at all. A pinned dev port is not handed out as the
     // gateway port either.

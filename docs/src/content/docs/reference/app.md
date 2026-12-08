@@ -27,10 +27,10 @@ turnout app add [NAME] [--path DIR] [--port PORT] [--env-var NAME] [--env-file F
 | Flag | Short | Description |
 | --- | --- | --- |
 | `--path` | `-p` | Project directory; with no name given, the current one when it holds a `turnout.json` |
-| `--port` | `-P` | Pin the app's gateway port; assigned from `7100-7199` when the app is added |
+| `--port` | `-P` | Pin the app's gateway port; searched from 7100 on when the app is added |
 | `--env-var` | `-e` | Variable that carries the gateway URL to the app's commands (default `VITE_API_URL` for a Vite project, `TURNOUT_GATEWAY_URL` otherwise) |
 | `--env-file` | | Dotenv file turnout keeps in step with the port, relative to the project (default `.env.development.local`) |
-| `--dev-port` | | Port the dev server listens on; assigned from `5100-5199` on the first `dev` when unset, `0` hands it back |
+| `--dev-port` | | Port the dev server listens on; searched from 5100 on at the first `dev` when unset, `0` hands it back |
 | `--dist` | `-d` | Build artifact directory, relative to the project path (default `dist` for a Vite project, else whichever of `dist`, `build`, `out`, `public` exists); `TYPE=DIR` for a [build type](#build-types)'s own (repeatable) |
 | `--command` | `-c` | Set a command as `NAME=CMD` (repeatable); overrides detected defaults |
 | `--server` | `-s` | Allow a server for this app (repeatable) |
@@ -93,7 +93,7 @@ Commands can also name the address inline: `{gateway}` in a command line is repl
 
 ## The app's address
 
-Every app answers at `http://NAME.localhost` through the gateway's [front door](/turnout/reference/gateway/#the-front-door), whatever port its dev server took. The port behind the name is the app's **dev port**: assigned from `5100-5199` on the first `turnout dev` and kept from then on, or pinned with `--dev-port` (a project that insists on 3000, say). `--dev-port 0` hands an assigned port back; the next `dev` picks a fresh one. Like a gateway port, a dev port belongs to one app - and is never another app's gateway port.
+Every app answers at `http://NAME.localhost` through the gateway's [front door](/turnout/reference/gateway/#the-front-door), whatever port its dev server took. The port behind the name is the app's **dev port**: searched from 5100 on at the first `turnout dev` and kept from then on, or pinned with `--dev-port` (a project that insists on 3000, say). `--dev-port 0` hands an assigned port back; the next `dev` picks a fresh one. Like a gateway port, a dev port belongs to one app - and is never another app's gateway port.
 
 `dev` hands the port to the server as the `PORT` variable and as `{port}` in the command line. Vite does not read `PORT`, so a Vite project's detected dev command already ends in `--port {port}` (`pnpm dev --port {port}`, `npm run dev -- --port {port}`); a project registered before that gets the same with `turnout app edit myapp --command "dev=pnpm dev --port {port}"`.
 
@@ -181,7 +181,7 @@ turnout app edit myapp --add-server prod --rm-server staging
 | `--port` | `-P` | The app's gateway port; `0` leaves the app without one |
 | `--env-var` | `-e` | Variable that carries the gateway URL to the app's commands (default `TURNOUT_GATEWAY_URL`) |
 | `--env-file` | | Dotenv file turnout keeps in step with the port, relative to the project (default `.env.development.local`) |
-| `--dev-port` | | Port the dev server listens on; assigned from `5100-5199` on the first `dev` when unset, `0` hands it back |
+| `--dev-port` | | Port the dev server listens on; searched from 5100 on at the first `dev` when unset, `0` hands it back |
 | `--dist` | `-d` | Build artifact directory, relative to the project path; `TYPE=DIR` for a [build type](#build-types)'s own, `TYPE=` to remove that (repeatable) |
 | `--command` | `-c` | Set a command as `NAME=CMD`, or `NAME=` to remove it (repeatable) |
 | `--add-server` | `-a` | Allow a server (repeatable) |
