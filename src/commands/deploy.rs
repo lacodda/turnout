@@ -855,6 +855,7 @@ fn refresh(session: &mut Session, connect: &dyn Fn() -> Result<Session>) {
 /// deploy over while its files were on the stand.
 fn write_build(session: &Session, dialect: Dialect, shipment: &Shipment, path: &crate::model::Path, options: &Options, reached: &mut Reached) -> Result<u64> {
     let artifact = shipment.artifact;
+    let mut kept_mode = None;
     let load = match compare_with_stand(session, dialect, &path.dir, &artifact.plan, options.clear) {
         Some(diff) => {
             if options.clear {
@@ -870,6 +871,15 @@ fn write_build(session: &Session, dialect: Dialect, shipment: &Shipment, path: &
         }
         None => {
             if options.clear {
+                // The env file goes with the rest when the whole directory is
+                // emptied - no comparison to take it out by name. Its mode is
+                // read first and given back once it is written again: its
+                // owner may have opened it to the service's own account.
+                kept_mode = shipment
+                    .env
+                    .as_ref()
+                    .filter(|env| dialect == Dialect::Posix && beneath(&path.dir, &env.file).is_some())
+                    .and_then(|env| session.mode(&env.file).ok().flatten());
                 let step = Step::start(format!("Clearing {} ...", path.dir));
                 // Emptying the directory is itself a change to the stand: failing in
                 // it or after it leaves the stand serving less than it did.
@@ -904,7 +914,7 @@ fn write_build(session: &Session, dialect: Dialect, shipment: &Shipment, path: &
     }
     if let Some(env) = &shipment.env {
         *reached = Reached::Writing;
-        write_env(session, dialect, env)?;
+        write_env(session, dialect, env, kept_mode)?;
     }
     Ok(files)
 }
@@ -1032,9 +1042,10 @@ fn remove_extra(session: &Session, dialect: Dialect, dir: &str, plan: &Plan, ext
 /// account that deploys reads it. One that is already there keeps the
 /// permissions it has - whoever opened it to the service's own account did
 /// so on purpose, and SFTP writes into the file rather than replacing it.
-/// On Windows the file inherits its directory's ACL, as every file of the
-/// deploy does.
-fn write_env(session: &Session, dialect: Dialect, env: &StandEnv) -> Result<()> {
+/// One `--clear` took away with the whole directory gets back the mode it
+/// had (`kept_mode`). On Windows the file inherits its directory's ACL, as
+/// every file of the deploy does.
+fn write_env(session: &Session, dialect: Dialect, env: &StandEnv, kept_mode: Option<u32>) -> Result<()> {
     let step = Step::start(format!("Writing {} ...", env.file));
     remote::check_quotable(dialect, &[&env.file])?;
     if let Some(at) = env.file.rfind(['/', '\\']).filter(|at| *at > 0) {
@@ -1048,6 +1059,9 @@ fn write_env(session: &Session, dialect: Dialect, env: &StandEnv) -> Result<()> 
     session
         .upload_bytes(env.text.as_bytes(), &env.file, |_| {})
         .with_context(|| format!("cannot write {}", env.file))?;
+    if let Some(mode) = kept_mode {
+        session.set_mode(&env.file, mode)?;
+    }
     let plural = if env.count == 1 { "" } else { "s" };
     step.done(format!("Wrote {} variable{plural} to {}", env.count, env.file));
     Ok(())

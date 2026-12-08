@@ -294,6 +294,30 @@ impl Session {
         self.runtime.block_on(upload_bytes(sftp, bytes, remote, on_chunk))
     }
 
+    /// The permission bits of a remote file - `0o640` - or `None` when it is
+    /// not there or the server does not say.
+    pub fn mode(&self, remote: &str) -> Result<Option<u32>> {
+        let sftp = self.sftp()?;
+        Ok(self
+            .runtime
+            .block_on(sftp.metadata(remote))
+            .ok()
+            .and_then(|metadata| metadata.permissions)
+            .map(|bits| bits & 0o7777))
+    }
+
+    /// Give a remote file the permission bits `mode`.
+    pub fn set_mode(&self, remote: &str, mode: u32) -> Result<()> {
+        let sftp = self.sftp()?;
+        let attributes = russh_sftp::protocol::FileAttributes {
+            permissions: Some(mode),
+            ..russh_sftp::protocol::FileAttributes::empty()
+        };
+        self.runtime
+            .block_on(sftp.set_metadata(remote, attributes))
+            .with_context(|| format!("cannot give {remote} the mode {mode:o}"))
+    }
+
     /// Create a remote directory, tolerating only "already exists".
     ///
     /// SFTP has no `-p`, so an existing directory answers with an error and
@@ -1269,6 +1293,41 @@ pub(crate) mod tests {
                 attrs: FileAttributes::from(&metadata),
             })
         }
+
+        async fn setstat(&mut self, id: u32, path: String, attrs: FileAttributes) -> Result<Status, Self::Error> {
+            let path = self.resolve(&path);
+            #[cfg(unix)]
+            if let Some(mode) = attrs.permissions {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).map_err(|_| StatusCode::Failure)?;
+            }
+            #[cfg(not(unix))]
+            let _ = attrs;
+            std::fs::metadata(&path).map_err(|_| StatusCode::NoSuchFile)?;
+            Ok(done(id))
+        }
+    }
+
+    /// A file's mode is read and given over SFTP: what `deploy --clear`
+    /// keeps of an env file it empties the directory around.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_mode_is_read_and_given_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let stand = Stand::spawn();
+        let session = stand.session();
+        let file = stand.home().join("app.env");
+        std::fs::write(
+            &file, "A=1
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let remote = file.display().to_string();
+        assert_eq!(session.mode(&remote).unwrap(), Some(0o640));
+        session.set_mode(&remote, 0o600).unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(session.mode(&stand.home().join("absent").display().to_string()).unwrap(), None);
     }
 
     /// The first session to a host writes its key down, and the next one
