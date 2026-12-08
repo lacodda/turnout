@@ -13,16 +13,7 @@ unmaintained = "workspace"
 yanked = "deny"
 # An advisory accepted on purpose goes here, with the reason next to it:
 # { id = "RUSTSEC-0000-0000", reason = "no fixed release yet; the affected function is never called" },
-ignore = [
-    # The Marvin timing attack on the `rsa` crate, which russh and ssh-key pull
-    # in; no release of `rsa` is fixed. turnout is an SSH client: it holds an
-    # RSA private key only when the user's own key is RSA, and then signs once
-    # per sign-in to a server the user chose - the attack needs a great many
-    # timed private-key operations an attacker can trigger. Keys turnout makes
-    # itself (`key setup`) are ed25519. Drop this line once russh moves to a
-    # fixed `rsa`.
-    { id = "RUSTSEC-2023-0071", reason = "no fixed rsa release; a client signs once per sign-in, and turnout's own keys are ed25519" },
-]
+ignore = []
 
 [licenses]
 # Permissive licenses, and MPL-2.0, whose copyleft stops at the file it is in.
