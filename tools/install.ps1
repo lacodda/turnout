@@ -39,7 +39,12 @@ $existing = Get-Command tn -ErrorAction SilentlyContinue
 try {
     Write-Host "Downloading $url"
     Invoke-WebRequest $url -OutFile (Join-Path $tmp "turnout.zip")
-    Expand-Archive (Join-Path $tmp "turnout.zip") -DestinationPath $tmp -Force
+    # Not Expand-Archive: Windows PowerShell 5.1 started from PowerShell 7
+    # inherits PS7's module path, loads PS7's Archive module and dies in it.
+    # The two-argument ExtractToDirectory exists on .NET Framework 4.5 and
+    # .NET alike; $tmp is new, so there is nothing for it to overwrite.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp "turnout.zip"), $tmp)
     New-Item -ItemType Directory -Force $dir | Out-Null
     # A running turnout.exe cannot be overwritten or deleted, but it can be
     # renamed: the old one steps aside, so an update does not fail while a

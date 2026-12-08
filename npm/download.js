@@ -62,12 +62,22 @@ function install(done) {
     }
     // Extraction must not depend on which tar happens to be first in PATH
     // (Git Bash ships a GNU tar that cannot read zip): zip goes through
-    // PowerShell's Expand-Archive, tar.gz through tar on Unix systems.
+    // .NET's ZipFile, tar.gz through tar on Unix systems. Not Expand-Archive:
+    // powershell.exe started from a PowerShell 7 terminal inherits PS7's
+    // module path, loads PS7's Archive module and dies in it. The
+    // two-argument ExtractToDirectory does not overwrite, so a directory left
+    // by an earlier attempt goes first.
+    fs.rmSync(path.join(__dirname, name), { recursive: true, force: true });
     const result =
       ext === "zip"
         ? spawnSync(
             "powershell.exe",
-            ["-NoProfile", "-NonInteractive", "-Command", "Expand-Archive -LiteralPath 'archive.zip' -DestinationPath . -Force"],
+            [
+              "-NoProfile",
+              "-NonInteractive",
+              "-Command",
+              "Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory('archive.zip', (Get-Location).Path)",
+            ],
             { cwd: __dirname, stdio: "inherit" },
           )
         : spawnSync("tar", ["-xzf", `archive.${ext}`], { cwd: __dirname, stdio: "inherit" });
