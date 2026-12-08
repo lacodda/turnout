@@ -86,7 +86,9 @@ An app that builds in more than one way has a command per way. **A command named
 
 Each type leaves a directory: its own when the app names one with `--dist next=dist-next` (or `dists` in [turnout.json](/turnout/reference/turnout-json/)), the app's `dist` otherwise. `turnout app show` lists the types with what each runs and leaves. A [target](/turnout/reference/target/#build-type) ships one type, and its [deploy](/turnout/reference/deploy/#build-types) builds and uploads that one; the [history](/turnout/reference/history/) says which type each deploy shipped. There is no other record of builds: what was built from what, and where it went, is the history.
 
+<!-- historical versions -->
 A command already named `build-*` - `build-storybook` - is a build too, which it is: it runs under a loader and without the gateway's address since v1.6.0.
+<!-- /historical versions -->
 
 ## In the background
 
