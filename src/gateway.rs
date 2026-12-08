@@ -49,6 +49,62 @@ fn lock_clients(clients: &Clients) -> MutexGuard<'_, HashMap<(String, bool), req
 /// that is slower this morning, not for one that is gone.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long the gateway waits for a stand to take a connection. A stand on
+/// the network takes one in milliseconds; past this, the address leads
+/// nowhere, and the browser hears so instead of waiting on the OS's own
+/// timeout (21 s on Windows, minutes on Linux).
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the gateway waits for a stand's answer to begin - its status and
+/// headers - once the request is sent. Up to v1.6 it waited for ever, so a
+/// stand that stopped answering without closing the connection held the
+/// browser's request open and raised no signal.
+///
+/// Long, because a long-poll holds back its headers until it has news, and
+/// a slow report is still an answer. Five minutes is the patience Firefox
+/// gives a response (`network.http.response.timeout`), so nothing that works
+/// in a browser on its own breaks behind the gateway; a stand behind nginx
+/// is cut at 60 s by nginx already. Only the start of the answer is bounded:
+/// an event stream sends its headers at once and may then be quiet for as
+/// long as it likes.
+const ANSWER_PATIENCE: Duration = Duration::from_secs(300);
+
+/// Shortens [`ANSWER_PATIENCE`], in milliseconds: five minutes is right for
+/// a stand and impossible for a test. Undocumented, as
+/// `TURNOUT_READY_PATIENCE_MS` is.
+const ANSWER_PATIENCE_ENV: &str = "TURNOUT_ANSWER_PATIENCE_MS";
+
+fn answer_patience() -> Duration {
+    std::env::var(ANSWER_PATIENCE_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map_or(ANSWER_PATIENCE, Duration::from_millis)
+}
+
+/// A stand that took the request and did not begin to answer in time: the
+/// browser gets 504, the gateway's word for it, rather than the 502 of a
+/// stand that is not there at all.
+#[derive(Debug)]
+struct NoAnswer(String);
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
+/// How long a wait was, as the messages say it: `300 s`, or `0.5 s` for the
+/// shortened waits of a test.
+fn seconds(wait: Duration) -> String {
+    if wait.subsec_millis() == 0 {
+        format!("{} s", wait.as_secs())
+    } else {
+        format!("{:.1} s", wait.as_secs_f64())
+    }
+}
+
 #[derive(Clone)]
 struct Ctx {
     app: String,
@@ -349,8 +405,13 @@ async fn proxy(State(ctx): State<Ctx>, req: Request) -> Response {
         if let Some(trace) = trace.take() {
             trace.failed(&format!("{err:#}"));
         }
+        let status = if err.downcast_ref::<NoAnswer>().is_some() {
+            StatusCode::GATEWAY_TIMEOUT
+        } else {
+            StatusCode::BAD_GATEWAY
+        };
         Response::builder()
-            .status(StatusCode::BAD_GATEWAY)
+            .status(status)
             .header("content-type", "text/plain; charset=utf-8")
             .body(Body::from(format!("turnout gateway: {err:#}\n")))
             .expect("static response")
@@ -409,13 +470,25 @@ async fn forward(ctx: Ctx, req: Request, trace: &mut Option<crate::requests::Tra
     // is no abort.
     let bodiless_request = parts.method == Method::HEAD;
     let started = Instant::now();
-    let upstream = match client.request(parts.method, url.clone()).headers(headers).body(body).send().await {
-        Ok(upstream) => upstream,
-        Err(err) => {
+    let patience = answer_patience();
+    let sent = client.request(parts.method, url.clone()).headers(headers).body(body).send();
+    let upstream = match tokio::time::timeout(patience, sent).await {
+        Ok(Ok(upstream)) => upstream,
+        Ok(Err(err)) => {
             ctx.watch.see(&ctx.app, &server_name, Seen::Unreachable);
             // The causes, not the URL: reqwest names the address in full, and
             // its query may hold what the request log must not keep.
             bail!("stand '{server_name}' is unreachable: {}", crate::requests::reason(&err));
+        }
+        // Dropping the request closes its connection: a stalled one is not
+        // put back in the pool for the next request to wait on.
+        Err(_) => {
+            ctx.watch.see(&ctx.app, &server_name, Seen::Unreachable);
+            return Err(NoAnswer(format!(
+                "stand '{server_name}' took the request and did not begin to answer in {}",
+                seconds(patience)
+            ))
+            .into());
         }
     };
     let took = started.elapsed();
@@ -525,7 +598,20 @@ async fn websocket_proxy(ctx: Ctx, req: Request, trace: &mut Option<crate::reque
 
     let (app, watch) = (ctx.app.clone(), ctx.watch.clone());
     Ok(upgrade.on_upgrade(move |client| async move {
-        match tokio_tungstenite::connect_async_tls_with_config(request, None, false, connector).await {
+        // The stand's answer to the upgrade is bounded as an HTTP answer is;
+        // a stand that never gives one is down, not slow.
+        let patience = answer_patience();
+        let connecting = tokio_tungstenite::connect_async_tls_with_config(request, None, false, connector);
+        let Ok(connected) = tokio::time::timeout(patience, connecting).await else {
+            watch.see(&app, &server_name, Seen::Unreachable);
+            let why = format!("the stand did not answer the WebSocket upgrade in {}", seconds(patience));
+            eprintln!("turnout gateway: websocket to '{server_name}' failed: {why}");
+            if let Some(trace) = trace {
+                trace.failed(&why);
+            }
+            return;
+        };
+        match connected {
             Ok((upstream, response)) => {
                 let seen = Seen::Answered {
                     status: response.status().as_u16(),
@@ -705,6 +791,7 @@ fn client_for(clients: &Clients, server: &Server) -> Result<reqwest::Client> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .danger_accept_invalid_certs(server.accept_invalid_certs)
+        .connect_timeout(CONNECT_TIMEOUT)
         .build()
         .context("cannot build the HTTP client")?;
     cache.insert(key, client.clone());

@@ -71,6 +71,8 @@ The gateway sees every answer a stand gives. Two of them the app in the browser 
 | **The stand is down** | It answers 502, 503 or 504 - its web server is there, the application is not - or does not answer at all | It answers anything below 500 again |
 | **The session expired** | It answers 401 (or IIS's 440) to a request that carried the cookies the gateway holds for it | A login through the gateway sets new cookies, or [`turnout cookie set`](/turnout/reference/cookie/) hands it a session |
 
+"Does not answer at all" has two bounds. A stand that does not take the connection within 10 seconds is down. One that takes the request and does not begin its answer - the status and headers - within 5 minutes is down too: the browser gets a `504` from the gateway instead of a request that hangs for ever. Five minutes is the patience Firefox itself gives a response, so a long-poll or a slow report that works in a browser works through the gateway; only the start of the answer is bounded, so an event stream may stay quiet for as long as it likes once it has begun.
+
 A 401 on a request that carried no cookies is not a lapsed session - nobody had logged in yet, and the app's own login page is the answer. A stand that is down is down for every app pointed at it, so it is one signal; a session belongs to one app.
 
 A signal shows in three places:

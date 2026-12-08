@@ -41,6 +41,12 @@ impl Drop for Gateway {
 
 impl Torn {
     fn start() -> Self {
+        Self::start_with(None)
+    }
+
+    /// The bench with the gateway's patience for an answer shortened to
+    /// `patience`, when one is given: five minutes is no wait for a test.
+    fn start_with(patience: Option<Duration>) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         let orders = Arc::new(AtomicUsize::new(0));
         let counted = orders.clone();
@@ -78,7 +84,11 @@ impl Torn {
             .success();
         turnout(data.path()).args(["use", "myapp", "stand", "--no-check"]).assert().success();
         drop(reservation);
-        let child = turnout_process(data.path())
+        let mut gateway = turnout_process(data.path());
+        if let Some(patience) = patience {
+            gateway.env("TURNOUT_ANSWER_PATIENCE_MS", patience.as_millis().to_string());
+        }
+        let child = gateway
             .env("TURNOUT_FRONT_PORT", "0")
             .args(["gateway", "run"])
             .stdout(std::process::Stdio::null())
@@ -191,4 +201,29 @@ fn an_answer_lost_after_the_stand_did_the_work_is_not_sent_again() {
     assert_eq!(torn.orders.load(Ordering::SeqCst), 1, "the stand did the work once, and only once");
 
     assert_eq!(torn.ask("POST", "/order"), (200, "order 2".to_string()));
+}
+
+/// The stand takes the request and never begins to answer - the connection
+/// stays open, no byte moves. Up to v1.6 the gateway waited with the browser
+/// for ever and nothing said the stand was down. Now it gives up once its
+/// patience is spent, answers 504, raises the signal - and the next request,
+/// on a stand that answers again, goes through on a new connection.
+#[test]
+fn a_stand_that_stops_answering_is_given_up_on() {
+    let torn = Torn::start_with(Some(Duration::from_millis(1500)));
+    assert_eq!(torn.ask("GET", "/hello").0, 200);
+
+    torn.tear.stall();
+    let started = std::time::Instant::now();
+    let (status, body) = torn.ask("GET", "/hello");
+    assert_eq!(status, 504, "{body}");
+    assert!(body.contains("stand 'stand' took the request and did not begin to answer in 1.5 s"), "{body}");
+    assert!(started.elapsed() >= Duration::from_millis(1500), "gave up before its patience was spent");
+    torn.wait_until("the stand signal", |torn| torn.signals().len() == 1);
+    let down = &torn.signals()[0];
+    assert_eq!(down["kind"], "stand_down", "{down}");
+
+    torn.tear.flow();
+    assert_eq!(torn.ask("GET", "/hello"), (200, "hello from the stand".to_string()));
+    torn.wait_until("the stand to be back", |torn| torn.signals().is_empty());
 }

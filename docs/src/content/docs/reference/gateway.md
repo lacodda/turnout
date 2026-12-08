@@ -107,4 +107,4 @@ Dev servers take their port in the order they start - Vite hands out 5173, then 
 - **Redirects.** Absolute `Location` headers pointing at the stand are rewritten to `localhost`, so the browser never escapes.
 - **TLS.** Connections to the stand honor the server's TLS policy (`--insecure` accepts self-signed certificates). The gateway itself serves plain HTTP on localhost.
 - **WebSocket.** Upgrade requests are proxied too: the gateway opens a matching connection to the stand (jar cookies attached, `wss` for https servers, TLS per policy) and pumps frames both ways.
-- **Errors.** If the stand is down you get a plain-text `502` from the gateway saying which stand is unreachable - not a cryptic proxy failure.
+- **Errors.** If the stand is down you get a plain-text `502` from the gateway saying which stand is unreachable - not a cryptic proxy failure. A stand that takes no connection within 10 seconds is unreachable; one that takes the request and does not begin to answer within 5 minutes gets a `504` (see [when a stand misbehaves](/turnout/concepts/gateway/#when-a-stand-misbehaves)).
