@@ -374,12 +374,12 @@ fn app_add_refuses_a_port_another_app_holds() {
 }
 
 /// A pinned port needs nothing handed out. `app add` used to hand out a
-/// gateway port before it looked at `--port`, so with 7100-7199 full it
+/// gateway port before it looked at `--port`, so with the range full it
 /// refused `--port 8000` - telling the user to pin one with `--port`.
 #[test]
 fn a_pinned_gateway_port_needs_no_free_one_in_the_range() {
     let (dir, project) = workspace();
-    let full: Vec<serde_json::Value> = (7100..=7199u16)
+    let full: Vec<serde_json::Value> = (7100..=7999u16)
         .map(|port| serde_json::json!({"name": format!("app-{port}"), "path": project.display().to_string(), "gateway_port": port}))
         .collect();
     std::fs::write(dir.path().join("apps.json"), serde_json::to_string(&full).unwrap()).unwrap();
@@ -388,7 +388,7 @@ fn a_pinned_gateway_port_needs_no_free_one_in_the_range() {
         .arg(&project)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("no free gateway port left"));
+        .stderr(predicate::str::contains("no free port in 7100-7999").and(predicate::str::contains("900 held by apps")));
     turnout(dir.path())
         .args(["app", "add", "pinned", "--path"])
         .arg(&project)
@@ -810,7 +810,7 @@ fn an_app_is_given_a_gateway_port_without_being_asked() {
     let (dir, project) = workspace();
     turnout(dir.path()).args(["app", "add", "first", "--path"]).arg(&project).assert().success();
     let first = gateway_port_of(dir.path(), "first");
-    assert!((7100..=7199).contains(&first), "the port comes from the gateway range, got {first}");
+    assert!((7100..=7999).contains(&first), "the port comes from the gateway range, got {first}");
     // The address is in the app's dotenv file straight away - that is the
     // whole reason the port is assigned now rather than on first use.
     let dotenv = std::fs::read_to_string(project.join(".env.development.local")).unwrap();
@@ -864,7 +864,7 @@ fn the_migration_fills_the_apps_that_have_no_gateway_port() {
     // file, and renumbering it would be a silent break.
     assert_eq!(gateway_port_of(dir.path(), "kept"), 7001);
     let filled = gateway_port_of(dir.path(), "filled");
-    assert!((7100..=7199).contains(&filled), "got {filled}");
+    assert!((7100..=7999).contains(&filled), "got {filled}");
 }
 
 fn read_apps(home: &std::path::Path) -> Vec<serde_json::Value> {
@@ -899,7 +899,7 @@ fn dev_gets_a_port_once_and_hands_it_over() {
     let first = turnout(dir.path()).args(["dev", "myapp"]).assert().success();
     let out = String::from_utf8(first.get_output().stdout.clone()).unwrap();
     let port: u16 = out.trim().trim_start_matches('[').split(']').next().unwrap().parse().expect(&out);
-    assert!((5100..=5199).contains(&port), "{out}");
+    assert!((5100..=5999).contains(&port), "{out}");
     assert_eq!(out.trim(), format!("[{port}] [{port}]"), "PORT and {{port}} disagree");
     // The port is fixed: the next `dev` and every other command see the same one.
     turnout(dir.path())
@@ -4532,7 +4532,7 @@ fn status_short_is_a_prompt_line() {
         .success()
         .stdout("myapp unbound\n");
     turnout(dir.path()).args(["use", "myapp", "staging", "--no-check"]).assert().success();
-    turnout(dir.path()).args(["status", "--short"]).assert().success().stdout("staging · gw off\n");
+    turnout(dir.path()).args(["status", "--short"]).assert().success().stdout("staging | gw off\n");
     turnout(dir.path()).args(["status", "--short", "--json"]).assert().failure();
 }
 

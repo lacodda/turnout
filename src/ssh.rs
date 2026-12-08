@@ -1317,17 +1317,13 @@ pub(crate) mod tests {
         let stand = Stand::spawn();
         let session = stand.session();
         let file = stand.home().join("app.env");
-        std::fs::write(
-            &file, "A=1
-",
-        )
-        .unwrap();
+        std::fs::write(&file, "A=1\n").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
-        let remote = file.display().to_string();
-        assert_eq!(session.mode(&remote).unwrap(), Some(0o640));
-        session.set_mode(&remote, 0o600).unwrap();
+        // The test stand serves its home as the root of the remote paths.
+        assert_eq!(session.mode("/app.env").unwrap(), Some(0o640));
+        session.set_mode("/app.env", 0o600).unwrap();
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(session.mode(&stand.home().join("absent").display().to_string()).unwrap(), None);
+        assert_eq!(session.mode("/absent").unwrap(), None);
     }
 
     /// The first session to a host writes its key down, and the next one
