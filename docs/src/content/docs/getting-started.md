@@ -102,7 +102,7 @@ turnout app add        # wizard: every field of the app, commands included
 turnout server add     # wizard: URL, SSH host, credential, TLS policy
 ```
 
-`app add` gives the app a gateway port of its own and writes the gateway's address into the project's `.env.development.local`, under the variable you chose in the wizard (`VITE_API_URL` for a Vite app, `TURNOUT_GATEWAY_URL` otherwise). Point your API client at that variable once - it is the only change your app needs. [The Vite workflow](/turnout/guides/vite-dev-workflow/) shows it end to end.
+`app add` gives the app a gateway port of its own and writes the gateway's address into the project's `.env.development.local`, under the variable you chose in the wizard - the project's [template](/turnout/reference/templates/) proposes the one its framework hands to browser code (`VITE_API_URL` for Vite, `NEXT_PUBLIC_API_URL` for Next.js), and `TURNOUT_GATEWAY_URL` is the rest's. Point your API client at that variable once - it is the only change your app needs. [The Vite workflow](/turnout/guides/vite-dev-workflow/) shows it end to end.
 
 That is enough for the dev gateway. Deploying also needs to know who logs in and where files land:
 

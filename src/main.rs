@@ -41,6 +41,7 @@ mod signal;
 mod ssh;
 mod store;
 mod style;
+mod templates;
 mod term;
 mod tunnel;
 mod update;

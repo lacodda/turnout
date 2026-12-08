@@ -572,6 +572,8 @@ pub enum CompleteKind {
     Builds,
     /// Tunnels with a record - what `tunnel stop` accepts
     Tunnels,
+    /// App templates, and `none` - what `--template` accepts
+    Templates,
 }
 
 #[derive(Subcommand)]
@@ -1041,6 +1043,16 @@ pub enum AppCommand {
         /// Allow a server for this app (repeatable)
         #[arg(short = 's', long = "server", value_name = "SERVER")]
         servers: Vec<String>,
+        /// Start from a template: its name, a template file's path, or `none` (default: the one the project matches - see `app templates`)
+        #[arg(short = 't', long, value_name = "NAME")]
+        template: Option<String>,
+    },
+    /// List the app templates, or print one
+    Templates {
+        /// Template name; prints the template as its file would be, a starting point for one's own
+        name: Option<String>,
+        #[command(flatten)]
+        format: Format,
     },
     /// List apps
     List {
@@ -1087,6 +1099,9 @@ pub enum AppCommand {
         /// Lift the allow-list: the app may use any server
         #[arg(long, conflicts_with_all = ["add_servers", "rm_servers"])]
         any_server: bool,
+        /// Apply a template over the app: its name or a template file's path; the other flags still have the last word
+        #[arg(short = 't', long, value_name = "NAME")]
+        template: Option<String>,
     },
     /// Remove an app from the catalog (the project on disk is not touched)
     Remove {

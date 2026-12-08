@@ -1,50 +1,68 @@
+//! What a project's own files say about it: the package manager its lock file
+//! names, the roles its `package.json` scripts fill, a build directory that is
+//! there to see.
+//!
+//! What its framework wants - the variable the browser code reads, how the dev
+//! server takes its port, where the build lands - is a template's to say
+//! ([`crate::templates`]). Up to v1.6 one framework, Vite, was special-cased
+//! here; it is a template like the others now.
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Project flavor guessed from lock/manifest files; drives default commands.
-#[derive(Clone, Copy, PartialEq)]
-pub enum ProjectKind {
+/// The package manager a JavaScript project uses, told by its lock file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Manager {
     Pnpm,
     Yarn,
+    Bun,
     Npm,
-    Cargo,
-    Unknown,
 }
 
-impl ProjectKind {
+impl Manager {
     pub fn label(self) -> &'static str {
         match self {
-            ProjectKind::Pnpm => "pnpm",
-            ProjectKind::Yarn => "yarn",
-            ProjectKind::Npm => "npm",
-            ProjectKind::Cargo => "cargo",
-            ProjectKind::Unknown => "unknown",
+            Manager::Pnpm => "pnpm",
+            Manager::Yarn => "yarn",
+            Manager::Bun => "bun",
+            Manager::Npm => "npm",
         }
     }
 
-    /// How this manager invokes a package script.
-    fn run_prefix(self) -> Option<&'static str> {
+    /// How this manager runs a package script.
+    fn run_prefix(self) -> &'static str {
         match self {
-            ProjectKind::Pnpm => Some("pnpm"),
-            ProjectKind::Yarn => Some("yarn"),
+            Manager::Pnpm => "pnpm",
+            Manager::Yarn => "yarn",
+            Manager::Bun => "bun run",
             // npm needs the explicit `run` for anything but its few built-ins.
-            ProjectKind::Npm => Some("npm run"),
-            ProjectKind::Cargo | ProjectKind::Unknown => None,
+            Manager::Npm => "npm run",
+        }
+    }
+
+    /// What goes between a script and the arguments meant for it: npm keeps
+    /// arguments after the script for itself unless `--` says otherwise;
+    /// pnpm, yarn and bun pass them through.
+    pub fn argument_separator(self) -> &'static str {
+        match self {
+            Manager::Npm => " --",
+            Manager::Pnpm | Manager::Yarn | Manager::Bun => "",
         }
     }
 }
 
-pub fn detect(path: &Path) -> ProjectKind {
+/// The manager of the project at `path`, when it is a JavaScript project.
+pub fn manager(path: &Path) -> Option<Manager> {
     if path.join("pnpm-lock.yaml").exists() {
-        ProjectKind::Pnpm
+        Some(Manager::Pnpm)
     } else if path.join("yarn.lock").exists() {
-        ProjectKind::Yarn
+        Some(Manager::Yarn)
+    } else if path.join("bun.lock").exists() || path.join("bun.lockb").exists() {
+        Some(Manager::Bun)
     } else if path.join("package-lock.json").exists() || path.join("package.json").exists() {
-        ProjectKind::Npm
-    } else if path.join("Cargo.toml").exists() {
-        ProjectKind::Cargo
+        Some(Manager::Npm)
     } else {
-        ProjectKind::Unknown
+        None
     }
 }
 
@@ -57,67 +75,49 @@ const ROLES: &[(&str, &[&str])] = &[
     ("lint", &["lint", "lint:js", "eslint"]),
 ];
 
-/// Commands for a project: real `package.json` scripts when they are there,
-/// otherwise the manager's conventional defaults.
-pub fn commands_for(path: &Path, kind: ProjectKind) -> BTreeMap<String, String> {
-    let mut commands = match read_scripts(path) {
-        Some(scripts) if !scripts.is_empty() => from_scripts(&scripts, kind),
-        _ => default_commands(kind),
+/// The commands the project's own files give: its `package.json` scripts
+/// with the manager's prefix when it has scripts, the manager's conventional
+/// defaults when it has none, nothing for a project with no manager.
+pub fn commands_for(path: &Path) -> BTreeMap<String, String> {
+    let Some(manager) = manager(path) else {
+        return BTreeMap::new();
     };
-    if uses_vite(path) {
-        with_vite_port(&mut commands, kind);
+    match read_scripts(path) {
+        Some(scripts) if !scripts.is_empty() => from_scripts(&scripts, manager),
+        _ => default_commands(manager),
     }
-    commands
 }
 
-/// Vite does not read `PORT`; it takes `--port`. A Vite project's dev command
-/// gets turnout's `{port}` placeholder appended so the server lands where the
-/// front door expects it. npm needs `--` before arguments meant for the
-/// script; pnpm and yarn pass them through.
-fn with_vite_port(commands: &mut BTreeMap<String, String>, kind: ProjectKind) {
-    let Some(dev) = commands.get_mut("dev") else { return };
-    if dev.contains("{port}") {
-        return;
-    }
-    let separator = if kind == ProjectKind::Npm { " -- --port {port}" } else { " --port {port}" };
-    dev.push_str(separator);
-}
-
-fn uses_vite(path: &Path) -> bool {
-    std::fs::read_to_string(path.join("package.json")).is_ok_and(|text| text.contains("\"vite\""))
-}
-
-/// The variable the project's code can actually read the gateway's address
-/// from, when it is not turnout's default: Vite hands only `VITE_*` variables
-/// to the code it builds for the browser.
-///
-/// Asked by `app add` with flags and by the form alike. Only the form knew it
-/// until v0.27, so a Vite app added by flags got `TURNOUT_GATEWAY_URL` in its
-/// dotenv file - a name its browser code never sees - and talked to nothing.
-pub fn gateway_env(path: &Path) -> Option<&'static str> {
-    uses_vite(path).then_some("VITE_API_URL")
-}
-
-/// Where the project's build lands, when that can be told from the project.
-///
-/// Vite builds to `dist` whether or not it has run yet - and its `public` is
-/// the source of its static files, which the form used to offer as the build
-/// directory of a Vite project that had not been built. Otherwise the first
-/// of the usual build directories that exists.
+/// Where the project's build lands, when a build directory is there to see:
+/// the first of the usual ones that exists. A template knows better before
+/// the first build, and its word is taken first.
 pub fn dist_dir(path: &Path) -> Option<String> {
-    if uses_vite(path) {
-        return Some("dist".to_string());
-    }
     ["dist", "build", "out", "public"]
         .iter()
         .find(|candidate| path.join(candidate).is_dir())
         .map(|candidate| candidate.to_string())
 }
 
+/// The packages `package.json` depends on, in development or not.
+pub fn dependencies(path: &Path) -> Vec<String> {
+    let Some(json) = package_json(path) else {
+        return Vec::new();
+    };
+    ["dependencies", "devDependencies"]
+        .iter()
+        .filter_map(|key| json.get(*key).and_then(|deps| deps.as_object()))
+        .flat_map(|deps| deps.keys().cloned())
+        .collect()
+}
+
+fn package_json(path: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(path.join("package.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 /// Script names declared in `package.json`, in file order.
 fn read_scripts(path: &Path) -> Option<Vec<String>> {
-    let text = std::fs::read_to_string(path.join("package.json")).ok()?;
-    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let json = package_json(path)?;
     let scripts = json.get("scripts")?.as_object()?;
     Some(scripts.keys().cloned().collect())
 }
@@ -126,10 +126,8 @@ fn read_scripts(path: &Path) -> Option<Vec<String>> {
 /// still offered under its own name, so `turnout run storybook` works - and a
 /// `build:TYPE` script as the build type it is, `build-TYPE`: npm spells a
 /// family of scripts with a colon, turnout's build types with a dash.
-fn from_scripts(scripts: &[String], kind: ProjectKind) -> BTreeMap<String, String> {
-    let Some(prefix) = kind.run_prefix() else {
-        return default_commands(kind);
-    };
+fn from_scripts(scripts: &[String], manager: Manager) -> BTreeMap<String, String> {
+    let prefix = manager.run_prefix();
     let mut commands = BTreeMap::new();
     let mut claimed: Vec<&str> = Vec::new();
 
@@ -154,65 +152,38 @@ fn from_scripts(scripts: &[String], kind: ProjectKind) -> BTreeMap<String, Strin
     commands
 }
 
-/// Default command set for a detected project kind; the user can override any of them.
-fn default_commands(kind: ProjectKind) -> BTreeMap<String, String> {
-    let pairs: &[(&str, &str)] = match kind {
-        ProjectKind::Pnpm => &[("dev", "pnpm dev"), ("build", "pnpm build"), ("test", "pnpm test"), ("lint", "pnpm lint")],
-        ProjectKind::Yarn => &[("dev", "yarn dev"), ("build", "yarn build"), ("test", "yarn test"), ("lint", "yarn lint")],
-        ProjectKind::Npm => &[
-            ("dev", "npm run dev"),
-            ("build", "npm run build"),
-            ("test", "npm test"),
-            ("lint", "npm run lint"),
-        ],
-        ProjectKind::Cargo => &[
-            ("dev", "cargo run"),
-            ("build", "cargo build --release"),
-            ("test", "cargo test"),
-            ("lint", "cargo clippy --all-targets -- -D warnings"),
-        ],
-        ProjectKind::Unknown => &[],
-    };
-    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+/// The manager's conventional commands, for a project with no scripts yet.
+fn default_commands(manager: Manager) -> BTreeMap<String, String> {
+    let prefix = manager.run_prefix();
+    ["dev", "build", "test", "lint"]
+        .iter()
+        .map(|role| (role.to_string(), format!("{prefix} {role}")))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Vite takes `--port`, not `PORT`: its dev command gets turnout's
-    /// placeholder, with npm's `--` where npm needs it.
     #[test]
-    fn a_vite_dev_script_takes_its_port_from_turnout() {
+    fn the_lock_file_names_the_manager() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("package.json"),
-            r#"{"scripts":{"dev":"vite","build":"vite build"},"devDependencies":{"vite":"^7"}}"#,
-        )
-        .unwrap();
-        assert_eq!(commands_for(dir.path(), ProjectKind::Pnpm)["dev"], "pnpm dev --port {port}");
-        assert_eq!(commands_for(dir.path(), ProjectKind::Npm)["dev"], "npm run dev -- --port {port}");
-        assert_eq!(commands_for(dir.path(), ProjectKind::Pnpm)["build"], "pnpm build");
-        // A project without Vite keeps its command as it is.
-        std::fs::write(dir.path().join("package.json"), r#"{"scripts":{"dev":"next dev"}}"#).unwrap();
-        assert_eq!(commands_for(dir.path(), ProjectKind::Pnpm)["dev"], "pnpm dev");
+        assert_eq!(manager(dir.path()), None, "no package.json, no manager");
+        std::fs::write(dir.path().join("package.json"), "{}").unwrap();
+        assert_eq!(manager(dir.path()), Some(Manager::Npm));
+        std::fs::write(dir.path().join("bun.lock"), "").unwrap();
+        assert_eq!(manager(dir.path()), Some(Manager::Bun));
+        std::fs::write(dir.path().join("yarn.lock"), "").unwrap();
+        assert_eq!(manager(dir.path()), Some(Manager::Yarn));
+        std::fs::write(dir.path().join("pnpm-lock.yaml"), "").unwrap();
+        assert_eq!(manager(dir.path()), Some(Manager::Pnpm));
     }
 
-    /// A Vite project gets the variable its browser code can read and Vite's
-    /// own build directory - even before its first build, and even with a
-    /// `public` folder of static sources beside it.
     #[test]
-    fn a_vite_project_is_given_what_vite_reads_and_writes() {
+    fn a_build_directory_is_one_that_is_there() {
         let dir = tempfile::tempdir().unwrap();
+        assert_eq!(dist_dir(dir.path()), None);
         std::fs::create_dir(dir.path().join("public")).unwrap();
-        std::fs::write(dir.path().join("package.json"), r#"{"devDependencies":{"vite":"^8"}}"#).unwrap();
-        assert_eq!(gateway_env(dir.path()), Some("VITE_API_URL"));
-        assert_eq!(dist_dir(dir.path()).as_deref(), Some("dist"));
-
-        // Anything else keeps turnout's default variable, and a build
-        // directory only when one is there to see.
-        std::fs::write(dir.path().join("package.json"), r#"{"scripts":{"build":"react-scripts build"}}"#).unwrap();
-        assert_eq!(gateway_env(dir.path()), None);
         assert_eq!(dist_dir(dir.path()).as_deref(), Some("public"));
         std::fs::create_dir(dir.path().join("build")).unwrap();
         assert_eq!(dist_dir(dir.path()).as_deref(), Some("build"));
@@ -220,19 +191,32 @@ mod tests {
     }
 
     #[test]
+    fn dependencies_are_read_from_both_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"dependencies":{"next":"16"},"devDependencies":{"vite":"8"},"peerDependencies":{"react":"19"}}"#,
+        )
+        .unwrap();
+        assert_eq!(dependencies(dir.path()), ["next", "vite"]);
+        assert!(dependencies(Path::new("does-not-exist")).is_empty());
+    }
+
+    #[test]
     fn scripts_fill_turnout_roles() {
         let scripts: Vec<String> = ["serve", "build", "test"].iter().map(|s| s.to_string()).collect();
-        let commands = from_scripts(&scripts, ProjectKind::Pnpm);
+        let commands = from_scripts(&scripts, Manager::Pnpm);
         // `serve` is this project's dev script.
         assert_eq!(commands.get("dev").unwrap(), "pnpm serve");
         assert_eq!(commands.get("build").unwrap(), "pnpm build");
         assert!(!commands.contains_key("lint"));
+        assert_eq!(from_scripts(&scripts, Manager::Bun)["dev"], "bun run serve");
     }
 
     #[test]
     fn dev_wins_over_start_and_extras_are_kept() {
         let scripts: Vec<String> = ["start", "dev", "storybook"].iter().map(|s| s.to_string()).collect();
-        let commands = from_scripts(&scripts, ProjectKind::Npm);
+        let commands = from_scripts(&scripts, Manager::Npm);
         assert_eq!(commands.get("dev").unwrap(), "npm run dev");
         // Unclaimed scripts stay reachable through `turnout run`.
         assert_eq!(commands.get("storybook").unwrap(), "npm run storybook");
@@ -244,21 +228,24 @@ mod tests {
     #[test]
     fn build_scripts_arrive_as_build_types() {
         let scripts: Vec<String> = ["build", "build:next", "build-multi", "build:"].iter().map(|s| s.to_string()).collect();
-        let commands = from_scripts(&scripts, ProjectKind::Pnpm);
+        let commands = from_scripts(&scripts, Manager::Pnpm);
         assert_eq!(commands["build"], "pnpm build");
         assert_eq!(commands["build-next"], "pnpm build:next", "a colon becomes the dash of a build type");
         assert_eq!(commands["build-multi"], "pnpm build-multi");
         assert_eq!(commands["build:"], "pnpm build:", "no type after the colon is a script like any other");
 
         let both: Vec<String> = ["build:next", "build-next"].iter().map(|s| s.to_string()).collect();
-        let commands = from_scripts(&both, ProjectKind::Npm);
+        let commands = from_scripts(&both, Manager::Npm);
         assert_eq!(commands["build-next"], "npm run build-next", "a script of the type's own name keeps it");
         assert_eq!(commands["build:next"], "npm run build:next");
     }
 
     #[test]
-    fn projects_without_scripts_keep_the_defaults() {
-        let commands = commands_for(Path::new("does-not-exist"), ProjectKind::Cargo);
-        assert_eq!(commands.get("build").unwrap(), "cargo build --release");
+    fn a_project_without_scripts_gets_the_managers_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("package.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("pnpm-lock.yaml"), "").unwrap();
+        assert_eq!(commands_for(dir.path())["build"], "pnpm build");
+        assert!(commands_for(Path::new("does-not-exist")).is_empty(), "no manager, no commands of its own");
     }
 }

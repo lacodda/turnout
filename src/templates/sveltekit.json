@@ -1,0 +1,8 @@
+{
+  "$schema": "https://lacodda.github.io/turnout/turnout-template.schema.json",
+  "description": "SvelteKit: Vite's dev server on --port, PUBLIC_ variables, the adapter's output in build",
+  "detect": { "dependencies": ["@sveltejs/kit"] },
+  "port_flag": "--port",
+  "env_var": "PUBLIC_API_URL",
+  "dist": "build"
+}

@@ -203,7 +203,7 @@ impl Stand {
 }
 
 /// A command line: something to run, on one line.
-fn one_line(key: &str, line: &str) -> Result<()> {
+pub(crate) fn one_line(key: &str, line: &str) -> Result<()> {
     if line.trim().is_empty() {
         bail!("`{key}` is empty - give the command, or leave the key out");
     }
@@ -214,7 +214,7 @@ fn one_line(key: &str, line: &str) -> Result<()> {
 }
 
 /// A path relative to the project, staying inside it.
-fn inside(what: &str, path: &str) -> Result<()> {
+pub(crate) fn inside(what: &str, path: &str) -> Result<()> {
     let absolute = path.starts_with(['/', '\\']) || path.chars().nth(1) == Some(':');
     if path.trim().is_empty() || absolute || path.split(['/', '\\']).any(|part| part == "..") {
         bail!("{what} is not a path inside the project - give one relative to it");

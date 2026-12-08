@@ -1,0 +1,7 @@
+{
+  "$schema": "https://lacodda.github.io/turnout/turnout-template.schema.json",
+  "description": "Create React App: PORT from turnout, REACT_APP_ variables, output in build",
+  "detect": { "dependencies": ["react-scripts"] },
+  "env_var": "REACT_APP_API_URL",
+  "dist": "build"
+}

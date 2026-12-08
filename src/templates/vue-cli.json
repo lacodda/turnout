@@ -1,0 +1,8 @@
+{
+  "$schema": "https://lacodda.github.io/turnout/turnout-template.schema.json",
+  "description": "Vue CLI: vue-cli-service on --port, VUE_APP_ variables, output in dist",
+  "detect": { "dependencies": ["@vue/cli-service"] },
+  "port_flag": "--port",
+  "env_var": "VUE_APP_API_URL",
+  "dist": "dist"
+}

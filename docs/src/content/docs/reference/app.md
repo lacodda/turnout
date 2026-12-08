@@ -6,7 +6,7 @@ sidebar:
 ---
 
 ```bash
-turnout app <add|list|show|edit|remove> [...]
+turnout app <add|templates|list|show|edit|remove> [...]
 ```
 
 An **app** is a local project: its path, its commands (`dev`, `build`, ...), its gateway port and the servers it is allowed to use. See [Entities](/turnout/concepts/entities/).
@@ -20,19 +20,20 @@ You are not asked for a port of either kind. Since v0.18.0 turnout assigns the g
 ## add
 
 ```bash
-turnout app add [NAME] [--path DIR] [--port PORT] [--env-var NAME] [--env-file FILE] [--dev-port PORT] [--dist [TYPE=]DIR]...
-                [--command NAME=CMD]... [--server SERVER]...
+turnout app add [NAME] [--path DIR] [--template NAME] [--port PORT] [--env-var NAME] [--env-file FILE] [--dev-port PORT]
+                [--dist [TYPE=]DIR]... [--command NAME=CMD]... [--server SERVER]...
 ```
 
 | Flag | Short | Description |
 | --- | --- | --- |
 | `--path` | `-p` | Project directory; with no name given, the current one when it holds a `turnout.json` |
+| `--template` | `-t` | Start from a [template](/turnout/reference/templates/): its name, a template file's path, or `none` (default: the one the project matches) |
 | `--port` | `-P` | Pin the app's gateway port; searched from 7100 on when the app is added |
-| `--env-var` | `-e` | Variable that carries the gateway URL to the app's commands (default `VITE_API_URL` for a Vite project, `TURNOUT_GATEWAY_URL` otherwise) |
+| `--env-var` | `-e` | Variable that carries the gateway URL to the app's commands (default: the template's - `VITE_API_URL` for Vite, `NEXT_PUBLIC_API_URL` for Next.js - else `TURNOUT_GATEWAY_URL`) |
 | `--env-file` | | Dotenv file turnout keeps in step with the port, relative to the project (default `.env.development.local`) |
 | `--dev-port` | | Port the dev server listens on; searched from 5100 on at the first `dev` when unset, `0` hands it back |
-| `--dist` | `-d` | Build artifact directory, relative to the project path (default `dist` for a Vite project, else whichever of `dist`, `build`, `out`, `public` exists); `TYPE=DIR` for a [build type](#build-types)'s own (repeatable) |
-| `--command` | `-c` | Set a command as `NAME=CMD` (repeatable); overrides detected defaults |
+| `--dist` | `-d` | Build artifact directory, relative to the project path (default: the template's, else whichever of `dist`, `build`, `out`, `public` exists); `TYPE=DIR` for a [build type](#build-types)'s own (repeatable) |
+| `--command` | `-c` | Set a command as `NAME=CMD` (repeatable); overrides detected and template commands |
 | `--server` | `-s` | Allow a server for this app (repeatable) |
 
 With `NAME` or `--path` missing, the [wizard](#the-wizard) walks every field of the app, so nothing here needs a flag - unless the project has a [`turnout.json`](/turnout/reference/turnout-json/): then `turnout app add` in its directory, or `--path` to it, reads the file and asks nothing. Run again, it brings the app in line with the file instead of refusing the name. A flag that says otherwise than the file is refused, with the file as the place to change it.
@@ -53,7 +54,7 @@ An app registered by an older turnout that has no gateway port is given one when
 
 ## The wizard
 
-`turnout app add` with nothing to go on, and `turnout app edit NAME` with no flags, open the same form. It asks for **every field an app has except the gateway port**, in order: the project directory, the commands, the variable that carries the gateway URL, the dotenv file, the dev server port, the build artifact directory, the directory of each [build type](#build-types) - asked only of an app that has one - and the allowed servers. `edit` starts from the stored app, with its current values as the defaults - pressing enter through the form changes nothing. For an app its `turnout.json` describes, `edit` asks only what the file leaves to the machine: a dev port it does not pin, and the allowed servers. `add` refuses a directory with a `turnout.json` as its answer, and names the command that reads the file.
+`turnout app add` with nothing to go on, and `turnout app edit NAME` with no flags, open the same form. It asks for **every field an app has except the gateway port**, in order: the project directory, then - when adding - the [template](/turnout/reference/templates/) to start from, with the project's match as the default; the commands, the variable that carries the gateway URL, the dotenv file, the dev server port, the build artifact directory, the directory of each [build type](#build-types) - asked only of an app that has one - and the allowed servers. `edit` starts from the stored app, with its current values as the defaults - pressing enter through the form changes nothing. For an app its `turnout.json` describes, `edit` asks only what the file leaves to the machine: a dev port it does not pin, and the allowed servers. `add` refuses a directory with a `turnout.json` as its answer, and names the command that reads the file.
 
 The gateway port is not among the questions: turnout assigns it, and `--port` changes it for the rare project that needs a particular number. It was the one question with no good answer - any free port does, and which ports are free is turnout's business.
 
@@ -86,7 +87,7 @@ Flags do the same non-interactively, for scripts: `--command NAME=CMD` sets one 
 
 The port is set once, here. The app is handed the *address* (`http://localhost:PORT`) by two roads, so the project's own `.env` never carries it:
 
-- **A variable on every command turnout runs.** `turnout dev`, and any custom command run through `turnout run`, get `VARIABLE=http://localhost:PORT` in their environment. `build`, `test` and `lint` do not: a variable in the process environment overrides every dotenv file whatever the mode, and a production bundle must not bake in localhost. The variable's name is per app (`--env-var`), because the framework decides what the app can see - Vite exposes only `VITE_*` to the client, Create React App only `REACT_APP_*`. A Vite project gets `VITE_API_URL` and anything else `TURNOUT_GATEWAY_URL` - suggested by the wizard, and taken as it is by `app add` with flags unless `--env-var` says otherwise.
+- **A variable on every command turnout runs.** `turnout dev`, and any custom command run through `turnout run`, get `VARIABLE=http://localhost:PORT` in their environment. `build`, `test` and `lint` do not: a variable in the process environment overrides every dotenv file whatever the mode, and a production bundle must not bake in localhost. The variable's name is per app (`--env-var`), because the framework decides what the app can see - Vite exposes only `VITE_*` to the client, Create React App only `REACT_APP_*`, Next.js only `NEXT_PUBLIC_*`. The project's [template](/turnout/reference/templates/) gives the name - `VITE_API_URL`, `NEXT_PUBLIC_API_URL`, `PUBLIC_API_URL` for Astro and SvelteKit - and a project no template matches gets `TURNOUT_GATEWAY_URL`: suggested by the wizard, and taken as it is by `app add` with flags unless `--env-var` says otherwise.
 - **A dotenv file turnout keeps in step.** For the times the app is started past turnout - from an IDE, or with `pnpm dev` by hand - `app add`, `app edit` and `gateway start` write the same assignment into `.env.development.local` (or the file named with `--env-file`). Vite and CRA read `.env.*.local` on top of `.env` in development only, so the project's `.env` stays untouched and committable. Only one block of the file is turnout's: a header line and the assignment under it; everything else in the file survives every rewrite, and unsetting the port takes the block out again. The file name is appended to `.gitignore` when the project is a git repository. A file turnout stops keeping loses its block too: when `--env-file` names another file, when `--path` moves the app, and when the app is removed - a stale block in `.env.development.local` would otherwise keep winning over `.env.local`, which Vite ranks below it. A file that held nothing but the block goes with it.
 
 Commands can also name the address inline: `{gateway}` in a command line is replaced with the URL and `{gateway_port}` with the number before the command runs - `vite --api {gateway}` works on every platform without `$VAR` or `%VAR%` syntax. A command that uses a placeholder on an app without a port is refused with the way to set one.
@@ -104,7 +105,7 @@ turnout app add myshop --path ~/dev/myshop --env-var VITE_API_URL
 # Wrote ~/dev/myshop/.env.development.local (VITE_API_URL=http://localhost:7100).
 ```
 
-With both given, `add` is fully non-interactive (useful for scripts): commands come from detection, adjustable via `--command`.
+With both given, `add` is fully non-interactive (useful for scripts): commands come from the project and the [template](/turnout/reference/templates/) it matches - which `add` names, and `--template` changes - adjustable via `--command`.
 
 ### Where the commands come from
 
@@ -123,15 +124,25 @@ So a Vue CLI project whose dev script is `serve` gets `dev -> pnpm serve`, and `
 turnout run storybook myapp
 ```
 
-Projects without a `package.json` (or without `scripts`) fall back to the conventional command set for the detected manager.
+A `package.json` without `scripts` falls back to the conventional command set for the detected manager. A project with no `package.json` gets its commands from its [template](/turnout/reference/templates/) - `cargo run` for a `Cargo.toml`, `go run .` for a `go.mod` - or none, to be given with `--command`.
 
 ```bash
 turnout app add                        # wizard, from the current directory
 turnout app add myapp --path ~/dev/myapp
+turnout app add myapp --path ~/dev/myapp --template none   # the scripts as they are, no framework's settings
 turnout app add legacy --path ~/dev/legacy --port 7001   # pin a port the stand expects
 turnout app add api --path ~/dev/api --command "dev=make run" --server staging
 turnout app add api -p ~/dev/api -c "dev=make run" -s staging   # same, short form
 ```
+
+## templates
+
+```bash
+turnout app templates          # every template, a * on the one this directory matches
+turnout app templates vite     # one, printed as its file - a start for your own
+```
+
+See [Templates](/turnout/reference/templates/). Both take `--json`.
 
 ## list / show
 
@@ -173,6 +184,7 @@ turnout app edit myapp --env-var REACT_APP_API_URL  # the name the framework can
 turnout app edit myapp --command "deploy=make ship" # add or override a command
 turnout app edit myapp --command deploy=            # remove a command
 turnout app edit myapp --add-server prod --rm-server staging
+turnout app edit myapp --template next              # lay a template over the app
 ```
 
 | Flag | Short | Description |
@@ -187,6 +199,7 @@ turnout app edit myapp --add-server prod --rm-server staging
 | `--add-server` | `-a` | Allow a server (repeatable) |
 | `--rm-server` | `-r` | Disallow a server (repeatable); emptying the allow-list this way is refused - see `--any-server` |
 | `--any-server` | | Lift the allow-list: the app may use any server |
+| `--template` | `-t` | Lay a [template](/turnout/reference/templates/) over the app: what it names replaces what the app held; the other flags still have the last word |
 
 ### The allow-list
 

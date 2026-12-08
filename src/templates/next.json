@@ -1,0 +1,8 @@
+{
+  "$schema": "https://lacodda.github.io/turnout/turnout-template.schema.json",
+  "description": "Next.js: next dev on --port, NEXT_PUBLIC_ variables, a static export in out",
+  "detect": { "dependencies": ["next"] },
+  "port_flag": "--port",
+  "env_var": "NEXT_PUBLIC_API_URL",
+  "dist": "out"
+}

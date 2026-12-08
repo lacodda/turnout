@@ -1,0 +1,8 @@
+{
+  "$schema": "https://lacodda.github.io/turnout/turnout-template.schema.json",
+  "description": "Nuxt: PORT from turnout, NUXT_PUBLIC_ runtime config read from .env, output in .output",
+  "detect": { "dependencies": ["nuxt"] },
+  "env_var": "NUXT_PUBLIC_API_URL",
+  "env_file": ".env",
+  "dist": ".output"
+}

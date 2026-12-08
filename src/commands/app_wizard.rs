@@ -23,8 +23,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use dialoguer::{Input, Select};
 
-use crate::detect;
 use crate::model::{App, Server};
+use crate::{detect, templates};
 
 /// One field of an app, as the wizard sees it.
 struct Field {
@@ -46,6 +46,9 @@ pub struct Surroundings {
     /// True while adding. A new app gets a suggested port and a look at what
     /// its directory can run; an edit leaves both alone.
     pub adding: bool,
+    /// The template `--template` named, when it named one: the form applies
+    /// it instead of asking.
+    pub template: Option<String>,
 }
 
 /// Every field of [`App`] the wizard walks, in the order it asks.
@@ -130,17 +133,47 @@ fn ask_path(app: &mut App, around: &Surroundings) -> Result<()> {
     }
     let moved = app.path != path.display().to_string();
     app.path = path.display().to_string();
-    // A new app has no commands yet, and an app that just moved may be a
-    // different project; both deserve a fresh look at what is in there.
-    if around.adding || moved {
+    // A new app starts from a template; an app that just moved may be a
+    // different project, and deserves a fresh look at what is in there.
+    if around.adding {
+        let proposal = choose_template(&path, around.template.as_deref())?;
+        super::app::apply_template(app, proposal);
+    } else if moved {
         app.commands = merge_detected(&app.commands, &path);
     }
     Ok(())
 }
 
+/// The template a new app starts from: the one `--template` named, or the
+/// one picked here - the project's match offered first, `none` last.
+fn choose_template(path: &Path, given: Option<&str>) -> Result<templates::Proposal> {
+    if let Some(given) = given {
+        let named = templates::named(given)?;
+        return Ok(templates::propose(path, named.as_ref().map(|named| &named.template)));
+    }
+    let all = templates::all()?;
+    let detected = templates::detect(path, &all);
+    let mut labels: Vec<String> = all
+        .iter()
+        .enumerate()
+        .map(|(at, named)| {
+            let mark = if Some(at) == detected { " (this project)" } else { "" };
+            format!("{}{mark} - {}", named.name, named.template.description)
+        })
+        .collect();
+    labels.push(format!("{} - the project's own scripts as they are", templates::NONE));
+    let choice = Select::new()
+        .with_prompt("Start from a template")
+        .items(&labels)
+        .default(detected.unwrap_or(all.len()))
+        .max_length(14)
+        .interact()?;
+    Ok(templates::propose(path, all.get(choice).map(|named| &named.template)))
+}
+
 /// Detected commands, without losing what the user has already set by hand.
 fn merge_detected(current: &BTreeMap<String, String>, path: &Path) -> BTreeMap<String, String> {
-    let mut merged = detect::commands_for(path, detect::detect(path));
+    let mut merged = detect::commands_for(path);
     for (name, line) in current {
         merged.insert(name.clone(), line.clone());
     }
@@ -156,12 +189,8 @@ fn ask_gateway_env(app: &mut App, _around: &Surroundings) -> Result<()> {
         app.gateway_env = None;
         return Ok(());
     }
-    let default = match &app.gateway_env {
-        Some(name) => name.clone(),
-        None => detect::gateway_env(Path::new(&app.path))
-            .unwrap_or(crate::model::DEFAULT_GATEWAY_ENV)
-            .to_string(),
-    };
+    // The template's variable, when it gave one, is already on the app.
+    let default = app.gateway_env_name().to_string();
     let answer: String = Input::new()
         .with_prompt("Variable that carries the gateway URL to the app")
         .default(default)
@@ -265,11 +294,10 @@ const ROLES: &[&str] = &["dev", "build", "test", "lint"];
 /// leave the app with no commands at all and a note about flags - now the list
 /// is simply there to be edited.
 fn ask_commands(app: &mut App, around: &Surroundings) -> Result<()> {
-    if around.adding {
-        let path = Path::new(&app.path);
-        let kind = detect::detect(path);
-        let source = if path.join("package.json").exists() { ", from package.json" } else { "" };
-        println!("Detected a {} project{source}.", kind.label());
+    if around.adding
+        && let Some(manager) = detect::manager(Path::new(&app.path))
+    {
+        println!("Its package manager is {}, by the lock file.", manager.label());
     }
     loop {
         println!("Commands of '{}':", app.name);

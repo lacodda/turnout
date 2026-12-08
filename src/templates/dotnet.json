@@ -1,0 +1,12 @@
+{
+  "$schema": "https://lacodda.github.io/turnout/turnout-template.schema.json",
+  "description": ".NET: dotnet watch on turnout's port, published into publish",
+  "detect": { "files": ["*.csproj", "*.fsproj"] },
+  "commands": {
+    "dev": "dotnet watch run -- --urls http://localhost:{port}",
+    "build": "dotnet publish -c Release -o publish",
+    "test": "dotnet test",
+    "lint": "dotnet format --verify-no-changes"
+  },
+  "dist": "publish"
+}

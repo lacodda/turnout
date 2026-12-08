@@ -85,7 +85,8 @@ _turnout_dynamic() {
             if [[ ${COMP_CWORD} -eq 2 ]]; then kind="commands"; elif [[ ${COMP_CWORD} -eq 3 ]]; then kind="apps"; fi
             ;;
         app)
-            [[ ${COMP_CWORD} -eq 3 && "${COMP_WORDS[2]}" =~ ^(show|edit|remove)$ ]] && kind="apps"
+            if [[ ${COMP_CWORD} -eq 3 && "${COMP_WORDS[2]}" =~ ^(show|edit|remove)$ ]]; then kind="apps"
+            elif [[ ${COMP_CWORD} -eq 3 && "${COMP_WORDS[2]}" == "templates" ]]; then kind="templates"; fi
             ;;
         server)
             [[ ${COMP_CWORD} -eq 3 && "${COMP_WORDS[2]}" =~ ^(show|edit|remove)$ ]] && kind="servers"
@@ -129,6 +130,7 @@ _turnout_dynamic() {
         --credential) kind="credentials" ;;
         --path) kind="paths" ;;
         --type|--build-type) kind="builds" ;;
+        --template) kind="templates" ;;
     esac
 
     if [[ -n "${kind}" ]]; then

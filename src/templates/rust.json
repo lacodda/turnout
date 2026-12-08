@@ -1,0 +1,11 @@
+{
+  "$schema": "https://lacodda.github.io/turnout/turnout-template.schema.json",
+  "description": "Rust with Cargo: run, a release build, tests and clippy",
+  "detect": { "files": ["Cargo.toml"] },
+  "commands": {
+    "dev": "cargo run",
+    "build": "cargo build --release",
+    "test": "cargo test",
+    "lint": "cargo clippy --all-targets -- -D warnings"
+  }
+}

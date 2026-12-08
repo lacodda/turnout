@@ -1,0 +1,8 @@
+{
+  "$schema": "https://lacodda.github.io/turnout/turnout-template.schema.json",
+  "description": "Vite: the dev server on --port, VITE_ variables, output in dist",
+  "detect": { "dependencies": ["vite"] },
+  "port_flag": "--port",
+  "env_var": "VITE_API_URL",
+  "dist": "dist"
+}

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://lacodda.github.io/turnout/turnout-template.schema.json",
+  "description": "Django: runserver on turnout's port, manage.py test",
+  "detect": { "files": ["manage.py"] },
+  "commands": {
+    "dev": "python manage.py runserver {port}",
+    "test": "python manage.py test"
+  }
+}

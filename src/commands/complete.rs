@@ -33,11 +33,21 @@ pub fn run(what: CompleteKind) -> Result<()> {
         CompleteKind::Commands => commands(),
         CompleteKind::Builds => builds(),
         CompleteKind::Tunnels => tunnels(),
+        CompleteKind::Templates => templates(),
     };
     for name in names {
         println!("{name}");
     }
     Ok(())
+}
+
+/// Every template's name, and the word for none.
+fn templates() -> Vec<String> {
+    let mut names: Vec<String> = crate::templates::all()
+        .map(|all| all.into_iter().map(|named| named.name).collect())
+        .unwrap_or_default();
+    names.push(crate::templates::NONE.to_string());
+    names
 }
 
 fn apps() -> Vec<String> {

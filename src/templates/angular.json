@@ -1,0 +1,7 @@
+{
+  "$schema": "https://lacodda.github.io/turnout/turnout-template.schema.json",
+  "description": "Angular CLI: ng serve on --port, output under dist; a proxy config reads the gateway from TURNOUT_GATEWAY_URL",
+  "detect": { "dependencies": ["@angular/core"] },
+  "port_flag": "--port",
+  "dist": "dist"
+}

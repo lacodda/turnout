@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lacodda.github.io/turnout/turnout-template.schema.json",
+  "title": "turnout app template",
+  "description": "What a framework wants of an app - its commands, the variable its code reads the backend's address from, how its dev server takes a port, where a build lands - and what marks a project as one of its kind. Applied once by `turnout app add` and `turnout app edit --template`. https://lacodda.github.io/turnout/reference/templates/",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["description"],
+  "properties": {
+    "$schema": {
+      "description": "The schema an editor checks this file against; turnout reads past it.",
+      "type": "string"
+    },
+    "description": {
+      "description": "One line saying what the template is for; the picker and `turnout app templates` show it.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\r\\n]+$"
+    },
+    "detect": {
+      "description": "What marks a project as one this template is for; any one entry is enough. A template with nothing here is chosen only by name.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dependencies": {
+          "description": "Packages in package.json's dependencies or devDependencies.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "files": {
+          "description": "Files at the project's root; *.EXT is any file of that extension.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^\\*?[^/\\\\*]+$" }
+        }
+      }
+    },
+    "commands": {
+      "description": "Command lines by name. They win over the project's package.json scripts of the same name; the other scripts stay. {port} is the dev server's port, {gateway} the gateway's address.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[^\\s=]+$" },
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "port_flag": {
+      "description": "The flag the dev server takes its port with, such as --port. A dev command that comes from package.json gets FLAG {port} (behind -- for npm).",
+      "type": "string",
+      "pattern": "^-\\S*$"
+    },
+    "dist": {
+      "description": "What a build leaves and a deploy uploads, relative to the project.",
+      "type": "string",
+      "minLength": 1
+    },
+    "dists": {
+      "description": "What a build type leaves when it is not dist, by type: the type of the command build-next is next.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[^\\s=]+$" },
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "env_var": {
+      "description": "The variable the app's code reads its backend's address from - the one the framework hands to browser code, such as VITE_API_URL.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "env_file": {
+      "description": "The dotenv file the framework reads in development, which turnout keeps the address in. Default: .env.development.local.",
+      "type": "string",
+      "pattern": "^[^/\\\\]+$"
+    }
+  }
+}

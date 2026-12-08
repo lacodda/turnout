@@ -1,0 +1,12 @@
+{
+  "$schema": "https://lacodda.github.io/turnout/turnout-template.schema.json",
+  "description": "Go modules: go run, binaries built into bin, tests and go vet",
+  "detect": { "files": ["go.mod"] },
+  "commands": {
+    "dev": "go run .",
+    "build": "go build -o bin/ ./...",
+    "test": "go test ./...",
+    "lint": "go vet ./..."
+  },
+  "dist": "bin"
+}

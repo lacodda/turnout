@@ -8,8 +8,8 @@ use serde::Serialize;
 use crate::cli::{AppCommand, Format};
 use crate::commands::app_wizard;
 use crate::described::{self, Described};
-use crate::detect;
 use crate::model::{App, Server, validate_name};
+use crate::templates::{self, Named};
 use crate::{output, pick, store};
 
 pub fn run(command: AppCommand) -> Result<()> {
@@ -24,7 +24,20 @@ pub fn run(command: AppCommand) -> Result<()> {
             dist,
             commands,
             servers,
-        } => add(name, path, port, env_var, env_file, dev_port, DistFlags::parse(dist)?, commands, servers),
+            template,
+        } => add(
+            name,
+            path,
+            port,
+            env_var,
+            env_file,
+            dev_port,
+            DistFlags::parse(dist)?,
+            commands,
+            servers,
+            template,
+        ),
+        AppCommand::Templates { name, format } => templates(name, format),
         AppCommand::List { format } => list(format),
         AppCommand::Show { name, format } => show(&resolve(name, "Show app")?, format),
         AppCommand::Edit {
@@ -39,6 +52,7 @@ pub fn run(command: AppCommand) -> Result<()> {
             add_servers,
             rm_servers,
             any_server,
+            template,
         } => {
             let name = resolve(name, "Edit app")?;
             let allow = AllowList {
@@ -46,7 +60,18 @@ pub fn run(command: AppCommand) -> Result<()> {
                 remove: &rm_servers,
                 any: any_server,
             };
-            edit(&name, path, port, env_var, env_file, dev_port, DistFlags::parse(dist)?, commands, allow)
+            edit(
+                &name,
+                path,
+                port,
+                env_var,
+                env_file,
+                dev_port,
+                DistFlags::parse(dist)?,
+                commands,
+                allow,
+                template,
+            )
         }
         AppCommand::Remove { name, assume_yes } => {
             let name = resolve(name, "Remove app")?;
@@ -124,8 +149,15 @@ fn add(
     dist: DistFlags,
     overrides: Vec<String>,
     servers: Vec<String>,
+    template: Option<String>,
 ) -> Result<()> {
     if let Some((dir, described)) = described_project(name.as_deref(), path.as_deref())? {
+        if template.is_some() {
+            bail!(
+                "{} describes the app, and a project that describes itself takes no template - change the file instead",
+                dir.join(described::FILE).display()
+            );
+        }
         let flags = described::Flags {
             port,
             env_var: env_var.as_deref(),
@@ -207,6 +239,7 @@ fn add(
             others: apps.clone(),
             known: known.clone(),
             adding: true,
+            template: template.clone(),
         };
         app_wizard::walk(&mut app, &around)?;
         // Flags passed alongside the wizard still have the last word.
@@ -228,15 +261,31 @@ fn add(
         )?;
     } else {
         let path = path.expect("without a path the run is a wizard");
-        app.path = crate::utils::project_dir(&path)?.display().to_string();
-        let project = Path::new(&app.path);
-        app.commands = detect::commands_for(project, detect::detect(project));
-        // What the form would propose, taken as it is: the flags below still
-        // have the last word.
-        if app.gateway_port.is_some() {
-            app.gateway_env = detect::gateway_env(project).map(str::to_string);
+        let dir = crate::utils::project_dir(&path)?;
+        app.path = dir.display().to_string();
+        let project = dir.as_path();
+        // What the form would propose, taken as it is: the template the
+        // project matches, or the one named. The flags below still have the
+        // last word.
+        let (named, detected) = match template.as_deref() {
+            Some(given) => (templates::named(given)?, false),
+            None => {
+                let mut all = templates::all()?;
+                match templates::detect(project, &all) {
+                    Some(at) => (Some(all.swap_remove(at)), true),
+                    None => (None, false),
+                }
+            }
+        };
+        apply_template(&mut app, templates::propose(project, named.as_ref().map(|named| &named.template)));
+        if let Some(named) = &named {
+            let found = if detected {
+                format!(" (found by {}; --template picks another)", named.template.detect.describe())
+            } else {
+                String::new()
+            };
+            println!("Template '{}': {}{found}.", named.name, named.template.description);
         }
-        app.dist_dir = detect::dist_dir(project);
         apply_flags(
             &mut app,
             &apps,
@@ -633,11 +682,13 @@ fn edit(
     dist: DistFlags,
     overrides: Vec<String>,
     allow: AllowList,
+    template: Option<String>,
 ) -> Result<()> {
     let mut apps = store::load_apps()?;
     let known = store::load_servers()?;
     let index = apps.iter().position(|a| a.name == name).ok_or_else(|| unknown_app(name))?;
-    let no_flags = path.is_none()
+    let no_flags = template.is_none()
+        && path.is_none()
         && port.is_none()
         && env_var.is_none()
         && env_file.is_none()
@@ -687,14 +738,39 @@ fn edit(
             commands: &overrides,
         };
         described::refuse_flags(&described, &flags)?;
+        if template.is_some() {
+            bail!(
+                "'{name}' is described by its {}, and a project that describes itself takes no template - change the file instead",
+                described::FILE
+            );
+        }
         Some(described)
     } else {
         None
     };
 
+    // A template goes on first, from the directory the app is moving to when
+    // it moves; every other flag still has the last word over it.
+    if let Some(given) = &template {
+        let Some(named) = templates::named(given)? else {
+            bail!("--template {} has nothing to apply - an app's commands change with --command", templates::NONE);
+        };
+        let dir = match &path {
+            Some(path) => crate::utils::project_dir(path)?,
+            None => PathBuf::from(&app.path),
+        };
+        apply_template(&mut app, templates::propose(&dir, Some(&named.template)));
+        println!("Template '{}' applied: {}.", named.name, named.template.description);
+    }
+
     if no_flags {
         pick::ensure_interactive("nothing to change: pass flags to edit non-interactively")?;
-        let around = app_wizard::Surroundings { others, known, adding: false };
+        let around = app_wizard::Surroundings {
+            others,
+            known,
+            adding: false,
+            template: None,
+        };
         match &file {
             Some(described) => app_wizard::walk_described(&mut app, described, &around)?,
             None => app_wizard::walk(&mut app, &around)?,
@@ -970,6 +1046,115 @@ pub(crate) fn validate_env_file(file: String) -> Result<String> {
         bail!("'{file}' is not a file name in the project directory - pass a bare name such as .env.development.local");
     }
     Ok(file)
+}
+
+/// Lay what a template proposes over `app`: what it names replaces what the
+/// app held, what it leaves out stays. The variable and the dotenv file only
+/// for an app with a gateway port - without one there is no address to carry.
+pub(crate) fn apply_template(app: &mut App, proposal: templates::Proposal) {
+    app.commands.extend(proposal.commands);
+    if proposal.dist.is_some() {
+        app.dist_dir = proposal.dist;
+    }
+    app.dists.extend(proposal.dists);
+    if app.gateway_port.is_some() {
+        if let Some(var) = proposal.env_var {
+            app.gateway_env = Some(var);
+        }
+        if let Some(file) = proposal.env_file {
+            // The default stays implicit, so the catalog keeps following it.
+            app.env_file = (file != crate::model::DEFAULT_ENV_FILE).then_some(file);
+        }
+    }
+}
+
+/// A template as `app templates` reports it.
+#[derive(Serialize)]
+struct TemplateView {
+    name: String,
+    /// `built-in`, or the file it was read from.
+    origin: String,
+    description: String,
+    /// What marks a project as one of these, in a line; empty when the
+    /// template is chosen only by name.
+    found_by: String,
+    template: templates::Template,
+}
+
+impl TemplateView {
+    fn new(named: &Named) -> Self {
+        Self {
+            name: named.name.clone(),
+            origin: match &named.origin {
+                templates::Origin::BuiltIn => "built-in".to_string(),
+                templates::Origin::File(path) => path.display().to_string(),
+            },
+            description: named.template.description.clone(),
+            found_by: named.template.detect.describe(),
+            template: named.template.clone(),
+        }
+    }
+}
+
+/// `app templates` as a whole: every template, the one the current directory
+/// matches, and where a person's own go.
+#[derive(Serialize)]
+struct TemplatesView {
+    templates: Vec<TemplateView>,
+    /// The template the current directory matches, when it matches one.
+    here: Option<String>,
+    /// The directory a person's templates are read from.
+    dir: String,
+}
+
+/// `app templates`: the list, or one template written out as its file.
+fn templates(name: Option<String>, format: Format) -> Result<()> {
+    if let Some(name) = name {
+        let Some(named) = templates::named(&name)? else {
+            bail!(
+                "'{}' is no template but the answer for none - `turnout app templates` lists them",
+                templates::NONE
+            );
+        };
+        if format.json {
+            println!("{}", output::json(&TemplateView::new(&named))?);
+        } else {
+            print!("{}", templates::to_file(&named.template)?);
+        }
+        return Ok(());
+    }
+    let all = templates::all()?;
+    let here = std::env::current_dir()
+        .ok()
+        .and_then(|dir| templates::detect(&dir, &all))
+        .map(|at| all[at].name.clone());
+    let view = TemplatesView {
+        templates: all.iter().map(TemplateView::new).collect(),
+        here,
+        dir: templates::user_dir()?.display().to_string(),
+    };
+    output::emit(format, &view, |view| {
+        let width = view.templates.iter().map(|t| t.name.len()).max().unwrap_or(0);
+        let mut lines: Vec<String> = view
+            .templates
+            .iter()
+            .map(|t| {
+                let mark = if view.here.as_deref() == Some(t.name.as_str()) { "*" } else { " " };
+                let origin = if t.origin == "built-in" { String::new() } else { format!("  [{}]", t.origin) };
+                format!("{mark} {:width$}  {}{origin}", t.name, t.description)
+            })
+            .collect();
+        lines.push(String::new());
+        lines.push(match &view.here {
+            Some(name) => format!("* this directory: `turnout app add` here starts from '{name}'."),
+            None => "This directory matches no template.".to_string(),
+        });
+        lines.push(format!(
+            "Your own go in {} as NAME.json - `turnout app templates NAME` prints one to start from.",
+            view.dir
+        ));
+        lines.join("\n")
+    })
 }
 
 /// The gateway port a newly registered app gets, handed out by turnout.
