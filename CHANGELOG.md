@@ -7,6 +7,26 @@ a version cannot be published below the latest one without making `cargo
 install` and the changelog disagree about what is current. Nothing was withdrawn
 and nothing is missing - the number is simply unused.
 
+## [1.7.0] - 2026-12-08
+
+### Bug Fixes
+- Unpack the archive with ZipFile, not Expand-Archive
+- Join the short line with ASCII separators
+- Search past a range the OS reserved
+- Give up on a stand that never answers
+- Put a key credential's key on a second server
+- Give the env file its mode back after a full clear
+- Describe the port searches as starting points in help and docs
+
+### Build
+- Take serde_json 1.0.157 for RUSTSEC-2026-0649 and 0650
+
+### Features
+- Start an app from a framework template
+
+### Testing
+- Hold the range, separator and SFTP mode tests to what ships
+
 ## [1.6.0] - 2026-12-05
 
 ### Bug Fixes
