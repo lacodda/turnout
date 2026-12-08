@@ -89,6 +89,18 @@ pub fn is_host_key_refusal(err: &anyhow::Error) -> bool {
     err.to_string().starts_with(REFUSED)
 }
 
+/// How a refusal of the credential begins: the server took the connection
+/// and said no to what was offered.
+const REJECTED: &str = "SSH authentication failed for";
+
+/// Whether a failed connection was the server refusing the credential - as
+/// opposed to not being reached, or its host key being refused. `key setup`
+/// tells "the key is not on this server yet" from "the server is not there"
+/// by it.
+pub fn is_rejection(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| cause.to_string().starts_with(REJECTED))
+}
+
 /// The key a server presented: a host certificate is checked by the key it
 /// certifies - turnout trusts keys, not certificate authorities.
 fn presented_key(presented: &PublicKeyOrCertificate) -> PublicKey {
@@ -188,6 +200,16 @@ impl Session {
     /// success mean the server accepted it.
     pub fn open_with_key(server: &Server, user: &str, key_path: &str, passphrase: Option<&str>) -> Result<Self> {
         Self::open_as(Some(&server.name), &server.ssh_host(), server.port, user, key_material(key_path, passphrase)?)
+    }
+
+    /// Open a session signing in with `password`, and nothing else.
+    ///
+    /// For the one sign-in `key setup` needs on a server its credential's key
+    /// is not on yet: the credential says "key" and would offer only the key
+    /// the server does not have, so the password the account still has is
+    /// the way in to put the key there.
+    pub fn open_with_password(server: &Server, user: &str, password: String) -> Result<Self> {
+        Self::open_as(Some(&server.name), &server.ssh_host(), server.port, user, AuthMaterial::Password(password))
     }
 
     /// Open a session with already-resolved auth material, to an address the
@@ -558,7 +580,7 @@ async fn authenticate_with(check: HostKeyCheck, user: &str, material: AuthMateri
         // wrong secret, or an account sshd will not let in whatever it
         // offers. The second is the default on Windows Server 2025.
         bail!(
-            "SSH authentication failed for '{user}' - the server rejected the credential: a wrong password or key, \
+            "{REJECTED} '{user}' - the server rejected the credential: a wrong password or key, \
              or an account sshd does not let in (AllowUsers/AllowGroups in sshd_config - Windows Server 2025 \
              admits only administrators and the 'OpenSSH Users' group)"
         );
@@ -839,11 +861,9 @@ pub(crate) mod tests {
         /// The plain key-only stand takes any key the right user signs with,
         /// which is enough to prove "a key got in" but not "*this* key did".
         /// Agent auth offers several keys in turn, so proving the loop picks
-        /// the accepted one needs a server that refuses the others.
-        ///
-        /// Unix-only alongside the agent tests that call it: without the cfg
-        /// it is dead code on Windows, which `clippy -D warnings` refuses.
-        #[cfg(unix)]
+        /// the accepted one needs a server that refuses the others - and a
+        /// key it does not have is refused the way a server refuses a key
+        /// that is not on it yet.
         fn spawn_authorizing(authorized: russh::keys::PublicKey) -> Self {
             Self::spawn_full(false, Some(authorized), false)
         }
@@ -1385,9 +1405,24 @@ pub(crate) mod tests {
         // Port 1 on loopback: reliably closed, refuses instantly.
         let error = match Session::open("127.0.0.1", 1, USER, AuthMaterial::Password(PASSWORD.into())) {
             Ok(_) => panic!("nothing listens on port 1"),
-            Err(error) => error.to_string(),
+            Err(error) => error,
         };
-        assert!(error.contains("cannot reach 127.0.0.1:1"), "{error}");
+        assert!(error.to_string().contains("cannot reach 127.0.0.1:1"), "{error}");
+        assert!(!is_rejection(&error), "a server not reached has refused nothing");
+    }
+
+    /// A refused credential is told from a server not reached: `key setup`
+    /// falls back to the password on the first and on nothing else. Its key
+    /// is refused here the way a server it is not on yet refuses it.
+    #[test]
+    fn a_refused_key_is_a_rejection() {
+        let stand = Stand::spawn_authorizing(ed25519_key(7, "the one key").public_key().clone());
+        let refused = AuthMaterial::Key(Arc::new(ed25519_key(8, "a key it does not have")));
+        let error = match Session::open("127.0.0.1", stand.port, USER, refused) {
+            Ok(_) => panic!("the stand authorizes one other key"),
+            Err(error) => error.context("cannot sign in to install the key"),
+        };
+        assert!(is_rejection(&error), "{error:#}");
     }
 
     #[test]

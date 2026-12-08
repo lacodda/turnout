@@ -13,7 +13,7 @@
 //! not the key works.
 
 use anyhow::{Context, Result, bail};
-use dialoguer::Input;
+use dialoguer::{Input, Password};
 
 use crate::keysetup::{self, AuthorizedKeysFile};
 use crate::model::{Auth, Credential, Server};
@@ -63,9 +63,7 @@ pub fn setup(server_name: Option<String>, credential_name: Option<String>, key_p
 
     // 3. Sign in the way that still works. This is the last time the password
     //    is needed, which is the point of the whole command.
-    let step = Step::start(format!("Connecting to {}:{}", server.ssh_host(), server.port));
-    let session = connect_for_setup(&server, &credential)?;
-    step.done(format!("Connected to {}:{}", server.ssh_host(), server.port));
+    let session = connect_for_setup(&server, &credential, &key)?;
 
     // 4. Where the key goes. Both answers come from the server rather than
     //    from a guess: the shell it speaks, and the home of the account.
@@ -267,16 +265,77 @@ fn check_first_sign_in(credential: &Credential) -> Result<()> {
 /// Open the session the installation rides on.
 ///
 /// Password auth, because a key credential with no key on the server yet cannot
-/// sign in - which is the situation this command exists to end. A credential
-/// already set to `key` is honoured as-is: it is being authorized on one more
-/// server, and its key already works elsewhere.
-fn connect_for_setup(server: &Server, credential: &Credential) -> Result<Session> {
-    remote::connect(server, credential).with_context(|| {
-        format!(
-            "cannot sign in as '{}' to install the key - the first connection still uses the password",
-            credential.user
-        )
-    })
+/// sign in - which is the situation this command exists to end.
+///
+/// A credential already set to `key` is being put on one more server. Its key
+/// is tried first - it may be there already - and a server that refuses it is
+/// a server the key is not on yet: the account's password is the way in, as
+/// it was on the first server. Up to v1.6 the refusal ended the command with
+/// "the first connection still uses the password", which had stopped being
+/// true. The password is the one still stored when the key opens without a
+/// passphrase - `key setup` leaves it in place - or, on a terminal, typed once
+/// and not kept. A key's passphrase, stored under the same name, is never
+/// offered to a server as a password.
+fn connect_for_setup(server: &Server, credential: &Credential, key: &KeyInHand) -> Result<Session> {
+    let address = format!("{}:{}", server.ssh_host(), server.port);
+    let step = Step::start(format!("Connecting to {address}"));
+    let first = remote::connect(server, credential);
+    let refused = match first {
+        Ok(session) => {
+            step.done(format!("Connected to {address}"));
+            return Ok(session);
+        }
+        Err(err) => {
+            step.clear();
+            if credential.auth != Auth::Key {
+                return Err(err).with_context(|| {
+                    format!(
+                        "cannot sign in as '{}' to install the key - the first connection uses the stored password",
+                        credential.user
+                    )
+                });
+            }
+            if !crate::ssh::is_rejection(&err) {
+                return Err(err).with_context(|| format!("cannot sign in as '{}' to install the key", credential.user));
+            }
+            err
+        }
+    };
+    let label = format!("{}@{}", credential.user, server.ssh_host());
+    let password = match stored_password(credential, key) {
+        Some(password) => {
+            progress::info(&format!(
+                "{label} refuses the key - it is not there yet; signing in with the stored password to put it there"
+            ));
+            password
+        }
+        None if pick::interactive() => {
+            progress::info(&format!("{label} refuses the key - it is not there yet; the account's password puts it there"));
+            Password::new()
+                .with_prompt(format!("Password for {label} (used once, not stored)"))
+                .interact()?
+        }
+        None => {
+            return Err(refused).context(format!(
+                "{label} refuses the key {} - it is not on this server yet - and no password is stored to sign in with and put it there; run `turnout key setup {}` in a terminal to type the password once",
+                key.path, server.name
+            ));
+        }
+    };
+    let step = Step::start(format!("Connecting to {address} with the password"));
+    let session = Session::open_with_password(server, &credential.user, password)
+        .with_context(|| format!("cannot sign in as '{}' with the password to install the key", credential.user))?;
+    step.done(format!("Connected to {address}"));
+    Ok(session)
+}
+
+/// The account's password, when it is what the credential has stored: a key
+/// that opens without a passphrase leaves the secret under the credential's
+/// name to be the password `key setup` switched away from.
+fn stored_password(credential: &Credential, key: &KeyInHand) -> Option<String> {
+    let secret = secrets::get(&credential.name).ok()?;
+    russh::keys::load_secret_key(&key.path, None).ok()?;
+    Some(secret)
 }
 
 /// Ask the server where its authorized-keys file is.

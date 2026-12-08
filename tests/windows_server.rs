@@ -636,6 +636,21 @@ fn an_ordinary_account_keeps_its_key_in_its_own_profile() {
     let body = generated.public().split_whitespace().nth(1).unwrap().to_string();
     assert_eq!(said.matches(&body).count(), 1, "{said}");
 
+    // A server the key is not on - its file gone, as on a second server. The
+    // credential already signs in by key, and the server refuses that key:
+    // the setup signs in with the password still stored and puts it there.
+    // Up to v1.6 it stopped at the refused key.
+    ok(
+        data,
+        &["exec", "win", "--credential", &credential, "--", r"del %USERPROFILE%\.ssh\authorized_keys"],
+    );
+    let said = fails(data, &["key", "check", "win", "--credential", &credential]);
+    assert!(said.contains("rejected the credential"), "{said}");
+    let said = ok(data, &["key", "setup", "win", "--credential", &credential]);
+    assert!(said.contains("signing in with the stored password"), "{said}");
+    assert!(said.contains("The key signs in"), "{said}");
+    ok(data, &["key", "check", "win", "--credential", &credential]);
+
     // And replaces it there.
     rotate_and_prove(data, &credential, &stand.user, &generated, r"%USERPROFILE%\.ssh\authorized_keys");
 }
