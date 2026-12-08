@@ -975,15 +975,15 @@ pub(crate) fn validate_env_file(file: String) -> Result<String> {
 /// The gateway port a newly registered app gets, handed out by turnout.
 ///
 /// Since v0.18.0 the user is not asked: a gateway port is an implementation
-/// detail of the front door, and any free number does the job. The range is
-/// a hundred wide, which is more apps than a workstation runs; exhausting it
-/// is a real error rather than a silent app with no address, and `--port`
+/// detail of the front door, and any free number does the job. Exhausting
+/// the range is a real error rather than a silent app with no address, and
+/// it says why - apps, listeners, or ports the OS reserved - while `--port`
 /// names a specific one for whoever needs it.
 fn assign_gateway_port(apps: &[App], name: &str) -> Result<Option<u16>> {
     crate::front::free_gateway_port(apps).map(Some).ok_or_else(|| {
         anyhow::anyhow!(
-            "no free gateway port left in {:?} - pin one with `turnout app add {name} --port PORT`",
-            crate::front::GATEWAY_PORTS
+            "{} for a gateway port - pin one with `turnout app add {name} --port PORT`",
+            crate::front::why_none_is_free(crate::front::GATEWAY_PORTS, apps)
         )
     })
 }

@@ -18,7 +18,7 @@ turnout's settings live in the data directory (`turnout status` names it), and `
 | Your settings were last written by | The first command of a newer turnout |
 | --- | --- |
 | 0.9 - 0.10 | turns each server's per-app deploy directories into named [targets](/turnout/reference/target/), `{app}-{server}` - the server's login comes along, and a server with no login is named so you can add its target by hand |
-| 0.11 - 0.17 | gives a [gateway port](/turnout/reference/app/#ports-turnout-hands-out) from 7100-7199 to every app that had none - the port used to be a question you could leave empty; ports already set keep their numbers |
+| 0.11 - 0.17 | gives a [gateway port](/turnout/reference/app/#ports-turnout-hands-out) from 7100 on to every app that had none - the port used to be a question you could leave empty; ports already set keep their numbers |
 | 0.18 - 0.19 | moves the record of a running gateway into the job registry, next to every other [background job](/turnout/concepts/background-jobs/) - a gateway running through the update keeps running |
 | 0.20 - 0.23 | rewrites nothing: from here on a target can carry a [health check](/turnout/reference/target/#health-check) |
 | 0.24 | rewrites nothing: from here on a target can say how many [backups](/turnout/reference/target/#backups) its stand keeps |

@@ -39,7 +39,7 @@ With `NAME` or `--path` missing, the [wizard](#the-wizard) walks every field of 
 
 ### Ports turnout hands out
 
-A new app is given a **gateway port** from `7100-7199` straight away - the first of the range no app holds and nothing on the machine is listening on. It is assigned at this point rather than on first use because the number goes into the app's [dotenv file](#how-the-app-learns-the-gateway-address) immediately, which is what lets `pnpm dev` from an IDE reach the stand without turnout in the loop.
+A new app is given a **gateway port** straight away - the first from 7100 on that no app holds and nothing on the machine is listening on. The search starts at 7100 and goes on through 7999: on Windows, Hyper-V, WSL and Docker Desktop reserve whole ranges of ports at boot, and a reserved port cannot be listened on however unused it is. Dev ports are found the same way from 5100 on, through 5999. When a range runs out, the error says why - how many ports apps hold, how many something listens on, and the spans the OS reserved (on Windows `netsh int ipv4 show excludedportrange protocol=tcp` lists them). It is assigned at this point rather than on first use because the number goes into the app's [dotenv file](#how-the-app-learns-the-gateway-address) immediately, which is what lets `pnpm dev` from an IDE reach the stand without turnout in the loop.
 
 A port belongs to exactly one app and one use: `add`, `edit` and the form refuse a port another app already holds - **as either kind**, gateway or dev - and name that app and which of its ports it is. Two apps on one port would leave the gateway unable to bind the second listener, and a dev port on a gateway port puts the listener and the dev server on one number. An app's own two ports differ too; passing both flags at once swaps them cleanly.
 
@@ -47,7 +47,7 @@ A port belongs to exactly one app and one use: `add`, `edit` and the form refuse
 error: port 7100 is already used by app 'web' as its gateway port - pick another, or move 'web' first with `turnout app edit web --port PORT`
 ```
 
-`--port PORT` pins a specific one - nothing is handed out then, so a full `7100-7199` does not stand in its way - and `turnout app edit NAME --port 0` hands it back - an app with no gateway port has no listener of its own and no address to carry, which is what you want for a project that talks to its stand directly.
+`--port PORT` pins a specific one - nothing is handed out then, so a full `7100-7999` does not stand in its way - and `turnout app edit NAME --port 0` hands it back - an app with no gateway port has no listener of its own and no address to carry, which is what you want for a project that talks to its stand directly.
 
 An app registered by an older turnout that has no gateway port is given one when the data directory is migrated. **A port already written is kept as it stands**, including one from outside the range: the number is already in a dotenv file, and renumbering it would break a working setup silently.
 

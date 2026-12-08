@@ -107,8 +107,8 @@ pub fn run(command_name: &str, app_name: Option<String>, options: Options) -> Re
     if command_name == "dev" && apps[index].dev_port.is_none() {
         let Some(port) = crate::front::dev_port_for(&apps, &apps[index].name) else {
             bail!(
-                "no free dev port left in {:?} - pin one with `turnout app edit {} --dev-port PORT`",
-                crate::front::DEV_PORTS,
+                "{} for a dev server - pin one with `turnout app edit {} --dev-port PORT`",
+                crate::front::why_none_is_free(crate::front::DEV_PORTS, &apps),
                 apps[index].name
             );
         };

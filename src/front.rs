@@ -245,16 +245,29 @@ async fn websocket(app: &App, dev_port: u16, req: Request) -> Result<Response> {
 }
 
 /// Ports the dev servers are handed out from, one per app, fixed on first
-/// `dev`. A hundred is more apps than a workstation runs; the range sits
-/// clear of the 5173 Vite defaults to, so a server started by hand does
-/// not collide with one turnout placed.
-pub const DEV_PORTS: std::ops::RangeInclusive<u16> = 5100..=5199;
+/// `dev`. The search starts at 5100, clear of the 5173 Vite defaults to, so a
+/// server started by hand does not collide with one turnout placed; a
+/// hundred is more apps than a workstation runs.
+///
+/// It goes on through the rest of the thousand because the first hundred is
+/// not always the machine's to give: on Windows, Hyper-V, WSL and Docker
+/// Desktop reserve whole ranges of ports at boot, wherever they land, and a
+/// port in one of them cannot be listened on however unused it is. A machine
+/// that had 5083-5282 reserved could not start a single dev server before.
+pub const DEV_PORTS: std::ops::RangeInclusive<u16> = 5100..=5999;
 
 /// Ports the per-app gateway listeners are handed out from, one per app,
-/// fixed when the app is registered. Same size and the same reasoning as
-/// [`DEV_PORTS`]; 7100 is where the wizard used to start counting, so a
-/// catalog filled in by hand keeps the numbers it already had.
-pub const GATEWAY_PORTS: std::ops::RangeInclusive<u16> = 7100..=7199;
+/// fixed when the app is registered. Searched from 7100, where the wizard
+/// used to start counting, so a catalog filled in by hand keeps the numbers
+/// it already had - and on through the thousand, for the reason
+/// [`DEV_PORTS`] gives: on the machine that found it, 7083-7282 were
+/// reserved, and `app add` refused every app with "no free gateway port".
+pub const GATEWAY_PORTS: std::ops::RangeInclusive<u16> = 7100..=7999;
+
+/// The range as a person reads it: `7100-7999`.
+pub fn span(range: &std::ops::RangeInclusive<u16>) -> String {
+    format!("{}-{}", range.start(), range.end())
+}
 
 /// A dev port for `app`: its own when it has one, else the first free port
 /// of the range no other app holds. `None` when the range is exhausted.
@@ -283,13 +296,74 @@ pub fn free_gateway_port(apps: &[App]) -> Option<u16> {
 /// already has its port keeps it, taken or not, because moving it would
 /// break the address its dotenv file already carries.
 fn free_port(range: std::ops::RangeInclusive<u16>, apps: &[App], held: Option<u16>) -> Option<u16> {
+    free_port_by(range, apps, held, probe)
+}
+
+/// [`free_port`] with the question "may this port be listened on" put by
+/// `listen`, so a test can play a machine whose ports the OS reserved.
+fn free_port_by(range: std::ops::RangeInclusive<u16>, apps: &[App], held: Option<u16>, listen: impl Fn(u16) -> std::io::Result<()>) -> Option<u16> {
     if held.is_some() {
         return held;
     }
-    let taken: Vec<u16> = apps.iter().flat_map(|a| a.dev_port.into_iter().chain(a.gateway_port)).collect();
-    range
-        .filter(|port| !taken.contains(port))
-        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+    let taken = held_by_apps(apps);
+    range.filter(|port| !taken.contains(port)).find(|port| listen(*port).is_ok())
+}
+
+fn held_by_apps(apps: &[App]) -> Vec<u16> {
+    apps.iter().flat_map(|a| a.dev_port.into_iter().chain(a.gateway_port)).collect()
+}
+
+/// Whether the machine lets a listener onto `port`.
+fn probe(port: u16) -> std::io::Result<()> {
+    std::net::TcpListener::bind(("127.0.0.1", port)).map(drop)
+}
+
+/// Why no port of `range` could be handed out - said by the refusal, which
+/// used to call the range full when the OS had reserved it: how many ports
+/// apps hold, how many something listens on, and the spans the OS will not
+/// let anything listen on, with where Windows lists them.
+pub fn why_none_is_free(range: std::ops::RangeInclusive<u16>, apps: &[App]) -> String {
+    why_none_is_free_by(range, apps, probe)
+}
+
+fn why_none_is_free_by(range: std::ops::RangeInclusive<u16>, apps: &[App], listen: impl Fn(u16) -> std::io::Result<()>) -> String {
+    let taken = held_by_apps(apps);
+    let (mut by_apps, mut in_use) = (0, 0);
+    let mut reserved: Vec<(u16, u16)> = Vec::new();
+    for port in range.clone() {
+        if taken.contains(&port) {
+            by_apps += 1;
+            continue;
+        }
+        match listen(port) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => match reserved.last_mut() {
+                Some((_, end)) if *end + 1 == port => *end = port,
+                _ => reserved.push((port, port)),
+            },
+            Err(_) => in_use += 1,
+        }
+    }
+    let mut parts = Vec::new();
+    if by_apps > 0 {
+        parts.push(format!("{by_apps} held by apps"));
+    }
+    if in_use > 0 {
+        parts.push(format!("{in_use} in use"));
+    }
+    if !reserved.is_empty() {
+        let spans: Vec<String> = reserved
+            .iter()
+            .map(|(start, end)| if start == end { start.to_string() } else { format!("{start}-{end}") })
+            .collect();
+        let lister = if cfg!(windows) {
+            " - Hyper-V, WSL and Docker Desktop reserve port ranges; `netsh int ipv4 show excludedportrange protocol=tcp` lists them"
+        } else {
+            ""
+        };
+        parts.push(format!("reserved by the OS: {}{lister}", spans.join(", ")));
+    }
+    format!("no free port in {} ({})", span(&range), parts.join(", "))
 }
 
 /// Give the apps that just arrived in `apps` ports this catalog can hold:
@@ -340,7 +414,8 @@ pub fn settle_arrivals(apps: &mut [App], arriving: &[String]) -> Vec<String> {
                         apps[index].gateway_port = None;
                     }
                     notes.push(format!(
-                        "'{name}' has no gateway port - none is free in {GATEWAY_PORTS:?}; set one with `turnout app edit {name} --port PORT`"
+                        "'{name}' has no gateway port - {}; set one with `turnout app edit {name} --port PORT`",
+                        why_none_is_free(GATEWAY_PORTS, apps)
                     ));
                 }
             }
@@ -597,6 +672,50 @@ mod tests {
         let picked = free_gateway_port(&apps).unwrap();
         assert!(picked >= 7102, "{picked}");
         assert!(GATEWAY_PORTS.contains(&picked));
+    }
+
+    /// A machine whose OS reserved the first hundred - Hyper-V does it to
+    /// whole ranges on Windows - still gets a port: the search goes on
+    /// through the thousand. Before, `app add` refused every app there.
+    #[test]
+    fn a_hundred_the_os_reserved_is_searched_past() {
+        let reserved = |port: u16| {
+            if port < 7283 {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            } else {
+                Ok(())
+            }
+        };
+        assert_eq!(free_port_by(GATEWAY_PORTS, &[], None, reserved), Some(7283));
+        assert_eq!(
+            free_port_by(DEV_PORTS, &[], None, |port| if port < 5200 {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(())
+            }),
+            Some(5200)
+        );
+    }
+
+    /// The refusal tells a range the OS reserved from one apps fill, and
+    /// names the spans - "no free port" alone sent the reader counting apps.
+    #[test]
+    fn a_refusal_names_the_spans_the_os_reserved() {
+        let apps = [app("web", None, Some(7100)), app("api", Some(7101), None)];
+        let listen = |port: u16| match port {
+            7102 => Err(std::io::ErrorKind::AddrInUse.into()),
+            7103..=7999 => Err(std::io::ErrorKind::PermissionDenied.into()),
+            _ => Ok(()),
+        };
+        assert_eq!(free_port_by(GATEWAY_PORTS, &apps, None, listen), None);
+        let why = why_none_is_free_by(GATEWAY_PORTS, &apps, listen);
+        assert!(why.starts_with("no free port in 7100-7999"), "{why}");
+        assert!(why.contains("2 held by apps"), "{why}");
+        assert!(why.contains("1 in use"), "{why}");
+        assert!(why.contains("reserved by the OS: 7103-7999"), "{why}");
+        if cfg!(windows) {
+            assert!(why.contains("netsh int ipv4 show excludedportrange"), "{why}");
+        }
     }
 
     #[test]

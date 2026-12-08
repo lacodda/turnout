@@ -47,7 +47,7 @@ A gateway that is running through the upgrade keeps running and is known by the 
 
 ## Schema 4: every app has a gateway port
 
-**v0.18.0** made the gateway port turnout's to hand out rather than yours to type, so an app without one is no longer a state you can reach by pressing enter. Migrating to schema 4 gives every app that has none a port from `7100-7199`.
+**v0.18.0** made the gateway port turnout's to hand out rather than yours to type, so an app without one is no longer a state you can reach by pressing enter. Migrating to schema 4 gives every app that has none a free port from 7100 on.
 
 **An app that already has a port keeps exactly that number**, including one from outside the range. It is already written into the app's dotenv file, and probably into a copy someone made from it; renumbering would break a working setup while claiming to upgrade it. The migration only fills the gaps, and names the apps it filled.
 
