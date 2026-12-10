@@ -57,7 +57,7 @@ Not tied to a server on purpose: the same role - "the web root" - usually exists
 
 A named deploy route: which app, to which server, logging in as which credential, landing in which path.
 
-- name (`myapp-prod`, defaulting to `APP-SERVER`);
+- name (`myapp-prod`, defaulting to `APP-SERVER`) - whose end is the target's [profile](/turnout/reference/target/#profiles), so `myapp@prod` names it too;
 - the app, server, credential and path it joins, each by name;
 - the [build type](/turnout/reference/target/#build-type) it ships, when it is not the app's default build.
 
@@ -75,7 +75,7 @@ The current working mode, kept apart from the catalogs:
 
 ## How a deploy reads them
 
-`turnout deploy` resolves a **target**: from the argument, if it names one directly; from the argument as an app name, using that app's target on its current binding; or, with no argument, from the current directory's app and its current binding, if that pair has a target. A target, once found, supplies the **server**, **credential** and **path**; `--server`, `--credential` and `--path` override any of the three for a single run.
+`turnout deploy` resolves a **target**: from the argument, if it names one directly or as `APP@PROFILE`; from the argument as an app name, using that app's target on its current binding; or, with no argument, from the current directory's app and its current binding, if that pair has a target. A target, once found, supplies the **server**, **credential** and **path**; `--server`, `--credential` and `--path` override any of the three for a single run.
 
 If the app-and-binding pair resolves to no target at all, turnout asks which path to use and offers to save the answer as one - so the question is asked once, not on every deploy.
 

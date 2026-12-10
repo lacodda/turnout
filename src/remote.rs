@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
 
-use crate::model::{App, Credential, Server};
+use crate::model::{App, Credential, Server, Target};
 use crate::shell::{self, Dialect};
 use crate::ssh::Session;
 use crate::store;
@@ -122,7 +122,12 @@ pub fn resolve_host(name: Option<String>, credential: Option<String>) -> Result<
 /// binding and, for `ssh`, its deploy directory - which a tunnel has no use
 /// for and would only be asked about.
 pub fn resolve_machine(name: &str, credential: Option<String>) -> Result<Option<Host>> {
-    if store::load_targets()?.iter().any(|t| t.name == name) {
+    let targets = store::load_targets()?;
+    // `web@stage` is a target's name as anywhere else; one that names none is
+    // left to the caller, whose own words for a bad name say what it takes.
+    let by_profile = by_profile(&targets, name).ok().flatten();
+    let name = by_profile.as_deref().unwrap_or(name);
+    if targets.iter().any(|t| t.name == name) {
         let resolved = resolve(
             Some(name.to_string()),
             Overrides {
@@ -174,6 +179,55 @@ impl Overrides {
     }
 }
 
+/// The target `APP@PROFILE` names: the app's target called `APP-PROFILE`;
+/// `None` for a name without an `@`.
+///
+/// A profile is nothing but the end of a target's name, so there is no list
+/// of profiles to keep beside the targets (ADR 0045). It names a target
+/// outright, like the target's own name does: an app without that target is
+/// an error, never the app's target on the server it is bound to.
+pub fn by_profile(targets: &[Target], name: &str) -> Result<Option<String>> {
+    let Some((app, profile)) = name.split_once('@') else {
+        return Ok(None);
+    };
+    if app.is_empty() || profile.is_empty() {
+        bail!("'{name}' is not APP@PROFILE - `web@stage` names the target 'web-stage'");
+    }
+    let wanted = crate::model::target_name(app, profile);
+    if let Some(target) = targets.iter().find(|target| target.name == wanted) {
+        if target.app != app {
+            bail!("'{name}' names the target '{wanted}', and that one ships '{}', not '{app}'", target.app);
+        }
+        return Ok(Some(wanted));
+    }
+    if !store::load_apps()?.iter().any(|known| known.name == app) {
+        if store::load_groups()?.iter().any(|group| group.name == app) {
+            bail!("'{app}' is a group, not an app - deploy it as one with `turnout deploy --group {name}`");
+        }
+        bail!("no app named '{app}' - '{name}' names its target '{wanted}', see `turnout target list`");
+    }
+    let known = profiles(targets, app);
+    if known.is_empty() {
+        bail!("no target '{wanted}' for '{name}' - add it with `turnout target add {wanted} --app {app}`");
+    }
+    bail!(
+        "no target '{wanted}' for '{name}' - '{app}' has {}; `turnout target add {wanted} --app {app}` adds another",
+        known.iter().map(|profile| format!("{app}@{profile}")).collect::<Vec<_>>().join(", ")
+    )
+}
+
+/// The profiles an app can be deployed to: what its targets' names say after
+/// `APP-`, in catalog order.
+pub fn profiles(targets: &[Target], app: &str) -> Vec<String> {
+    targets
+        .iter()
+        .filter(|target| target.app == app)
+        .filter_map(|target| target.name.strip_prefix(app)?.strip_prefix('-'))
+        .filter(|profile| !profile.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Resolve a deploy target: a named one, or the app's target on the server it
 /// is bound to - with `--server`/`--credential`/`--path` overriding fields for
 /// this run only.
@@ -182,8 +236,13 @@ impl Overrides {
 /// are separate catalogs, so a lookup has to choose: targets win, because
 /// `turnout deploy web-prod` naming a target is the point of v0.11.0, and an app
 /// that happens to share the name is still reachable through its own target.
+/// `web@prod` names the target `web-prod` (see [`by_profile`]).
 pub fn resolve(name: Option<String>, overrides: Overrides) -> Result<Resolved> {
     let targets = store::load_targets()?;
+    let name = match name {
+        Some(name) => Some(by_profile(&targets, &name)?.unwrap_or(name)),
+        None => None,
+    };
     if let Some(name) = &name
         && let Some(target) = targets.iter().find(|t| &t.name == name)
     {

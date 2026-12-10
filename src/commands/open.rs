@@ -9,8 +9,13 @@ use crate::{front, store};
 /// a whole route, and an app that shares the name is still reachable through
 /// the current directory.
 pub fn run(name: Option<String>) -> Result<()> {
+    let targets = store::load_targets()?;
+    let name = match name {
+        Some(name) => Some(crate::remote::by_profile(&targets, &name)?.unwrap_or(name)),
+        None => None,
+    };
     if let Some(name) = &name
-        && let Some(target) = store::load_targets()?.into_iter().find(|target| &target.name == name)
+        && let Some(target) = targets.into_iter().find(|target| &target.name == name)
     {
         let server = store::load_servers()?.into_iter().find(|server| server.name == target.server).ok_or_else(|| {
             anyhow::anyhow!(

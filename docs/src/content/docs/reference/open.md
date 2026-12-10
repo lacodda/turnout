@@ -6,7 +6,7 @@ sidebar:
 ---
 
 ```bash
-turnout open [TARGET | APP]
+turnout open [TARGET | APP | APP@PROFILE]
 ```
 
 Opens a page in the default browser: a [target](/turnout/reference/target/)'s stand, or an app behind the gateway's front door. A name is tried as a target first, the way [`deploy`](/turnout/reference/deploy/) reads it.

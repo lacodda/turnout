@@ -46,6 +46,21 @@ Anything missing is asked for on a terminal, with the server's own credential pr
 
 **The name defaults to `APP-SERVER`.** Both halves were chosen by you, so the generated name is one you recognize - `myapp-prod`, `web-staging`. Pass a name to use your own. A name already taken gains a numeric suffix rather than overwriting, because two targets for one pair is a real shape - a staging root beside the live one - and losing either silently would be worse than an ugly name.
 
+## Profiles
+
+The end of a target's name is its **profile**: `myapp-stage` is the app `myapp` at the profile `stage`, and `myapp@stage` names it wherever a target is named.
+
+```bash
+turnout deploy myapp@stage       # the target myapp-stage
+turnout rollback myapp@stage
+turnout ssh myapp@stage
+turnout deploy --group front@stage     # every app of the group 'front', each to its own
+```
+
+There is nothing to set up: a target named `APP-SERVER`, as `add` does by default, has its server's name for a profile. Name targets by role instead - `web-stage` on one machine, `api-stage` on another - and the profile spans servers.
+
+`myapp@stage` means that target and nothing else. An app with no `myapp-stage` is refused with the profiles it has, rather than deployed to the stand it is [bound](/turnout/reference/use/) to; so is a target by that name that ships another app.
+
 ## list / show
 
 ```bash
