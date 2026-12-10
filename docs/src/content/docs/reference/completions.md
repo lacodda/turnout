@@ -39,6 +39,8 @@ turnout use web <Tab>        # servers
 turnout app show <Tab>       # apps
 turnout server edit <Tab>    # servers
 turnout dev <Tab>            # apps
+turnout deploy web@<Tab>     # the profiles web has targets for
+turnout consist <Tab>        # GROUP@PROFILE, where every app has a target
 ```
 
 Flag values follow the same rule - `--server`, `--add-server`, `--app`, `--add-app` and their `--rm-` counterparts complete from the catalog.

@@ -22,6 +22,7 @@ pub fn should_archive(files: u64, no_archive: bool) -> bool {
 
 /// What the upload is about to send: directories to create and files to copy,
 /// each with the path relative to the artifact root.
+#[derive(Default)]
 pub struct Plan {
     pub dirs: Vec<String>,
     pub entries: Vec<Entry>,

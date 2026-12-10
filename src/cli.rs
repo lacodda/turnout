@@ -31,6 +31,35 @@ pub struct Console {
     pub foreground: bool,
 }
 
+/// How a deploy goes, whatever it goes to: the flags `deploy` and `consist`
+/// share, so that a group is deployed with the same switches as a target.
+#[derive(Args, Clone, Copy, Default)]
+pub struct DeployFlags {
+    /// Skip the build step
+    #[arg(short = 'n', long)]
+    pub no_build: bool,
+    /// Back up the remote directory before touching it
+    #[arg(short, long)]
+    pub backup: bool,
+    /// Leave the remote directory holding the build and nothing else: every file the build does not have is removed
+    #[arg(short, long)]
+    pub clear: bool,
+    /// Upload file by file instead of packing the artifacts into one archive
+    #[arg(short = 'A', long)]
+    pub no_archive: bool,
+    /// Show what the deploy would change on the server - and write nothing
+    #[arg(long, conflicts_with_all = ["detach", "open"])]
+    pub diff: bool,
+    /// With --diff: print the comparison as JSON
+    #[arg(long, requires = "diff")]
+    pub json: bool,
+    /// Open the stand in the browser once the deploy is through
+    #[arg(short, long, conflicts_with = "detach")]
+    pub open: bool,
+    #[command(flatten)]
+    pub console: Console,
+}
+
 /// How a command that reports prints: for a person, or for a program.
 ///
 /// One definition flattened into every reading command, so `--json` means the
@@ -312,8 +341,11 @@ pub enum Command {
     },
     /// Deploy to a target over SSH/SFTP: build, upload, restart, check
     Deploy {
-        /// Target names, or app names to use their target on the bound server; one build per app, deployed in order
+        /// Target names, APP@PROFILE for the target APP-PROFILE, or app names to use their target on the bound server; one build per app, deployed in order
         targets: Vec<String>,
+        /// Deploy every app of a group to its target APP-PROFILE as one: when one fails, the others are taken back
+        #[arg(short, long, value_name = "GROUP@PROFILE", conflicts_with_all = ["targets", "server", "credential", "path", "build_type"])]
+        group: Option<String>,
         /// Server to use instead of the target's (without a target: instead of the app's binding)
         #[arg(short, long)]
         server: Option<String>,
@@ -323,32 +355,19 @@ pub enum Command {
         /// Named path for this run only, overriding the target's (picked on a terminal when there is no target)
         #[arg(short = 'p', long)]
         path: Option<String>,
-        /// Skip the build step
-        #[arg(short = 'n', long)]
-        no_build: bool,
         /// Ship this build type for this run instead of the target's: what `build-TYPE` builds, from the type's directory
         #[arg(short = 't', long, value_name = "TYPE")]
         build_type: Option<String>,
-        /// Back up the remote directory before touching it
-        #[arg(short, long)]
-        backup: bool,
-        /// Leave the remote directory holding the build and nothing else: every file the build does not have is removed
-        #[arg(short, long)]
-        clear: bool,
-        /// Upload file by file instead of packing the artifacts into one archive
-        #[arg(short = 'A', long)]
-        no_archive: bool,
-        /// Show what the deploy would change on the server - and write nothing
-        #[arg(long, conflicts_with_all = ["detach", "open"])]
-        diff: bool,
-        /// With --diff: print the comparison as JSON
-        #[arg(long, requires = "diff")]
-        json: bool,
-        /// Open the stand in the browser once the deploy is through
-        #[arg(short, long, conflicts_with = "detach")]
-        open: bool,
         #[command(flatten)]
-        console: Console,
+        flags: DeployFlags,
+    },
+    /// Deploy a group to a profile as one - `deploy --group`, by its railway name
+    Consist {
+        /// The group and the profile: every app of GROUP goes to its target APP-PROFILE
+        #[arg(value_name = "GROUP@PROFILE")]
+        group: String,
+        #[command(flatten)]
+        flags: DeployFlags,
     },
     /// Deploy an app again whenever its build changes - in the background, until `turnout stop APP watch`
     Watch {
@@ -418,7 +437,7 @@ pub enum Command {
     },
     /// Show the deploys made from this machine: when, where, which build, and how each ended
     History {
-        /// Only the deploys of this target or app
+        /// Only the deploys of this target or app, or of a group by the GROUP@PROFILE it went out as
         #[arg(conflicts_with_all = ["show", "diff"])]
         name: Option<String>,
         /// How many of the newest deploys to list
@@ -562,6 +581,10 @@ pub enum CompleteKind {
     /// Named deploy targets - what `deploy` accepts
     Targets,
     Groups,
+    /// Every GROUP@PROFILE whose apps all have their target - what `--group` and `consist` accept
+    Consists,
+    /// Every APP@PROFILE that names a target - what a command that takes a target accepts
+    Profiles,
     /// Apps and groups together - what `use` accepts first
     Bindable,
     /// Targets and apps together - what `open` accepts

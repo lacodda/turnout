@@ -15,7 +15,7 @@ Every command that reports something takes `--json` and prints the same thing as
 | [`cookie list --json`](/turnout/reference/cookie/#list) | The jars the gateway holds, by cookie name, with their expiry and the stand's last answer |
 | [`restore --list --json`](/turnout/reference/backup/) | The backups of a target, newest first |
 | [`backup prune --json`](/turnout/reference/backup/#backup-prune) | What a prune removed and how many are left |
-| [`history --json`](/turnout/reference/history/) / `history --show N --json` | An array of deploys / one deploy: target, build (version, commit, `dirty`), outcome, the restart and the check, whether its build is still kept |
+| [`history --json`](/turnout/reference/history/) / `history --show N --json` | An array of deploys / one deploy: target, build (version, commit, `dirty`), outcome, the restart and the check, the `group` it went out with, the deploy it was `undone_by`, whether its build is still kept |
 | [`history --diff A B --json`](/turnout/reference/history/#the-commits-between-two-deploys) | The two ends and the commits `added` and `removed` between them |
 | [`deploy --diff --json`](/turnout/reference/deploy/#before-writing---diff) | What a deploy would change, per target: files to add, update and leave, and the bytes it adds |
 | [`gateway requests --json`](/turnout/reference/gateway/#requests) | The latest requests the gateway carried: app, stand, `kind` (`http`, `websocket`), method, path, `status` (`null` for no answer), `error`, `failed`, `took_ms`, `total_ms`, `sent`, `received`, `aborted` |

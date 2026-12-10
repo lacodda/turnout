@@ -17,6 +17,8 @@ pub fn run(what: CompleteKind) -> Result<()> {
         CompleteKind::Paths => remote_paths(),
         CompleteKind::Targets => targets(),
         CompleteKind::Groups => groups(),
+        CompleteKind::Consists => consists(),
+        CompleteKind::Profiles => profiles(),
         CompleteKind::Bindable => {
             let mut names = apps();
             names.extend(groups());
@@ -82,6 +84,35 @@ fn groups() -> Vec<String> {
     store::load_groups()
         .map(|groups| groups.into_iter().map(|g| g.name).collect())
         .unwrap_or_default()
+}
+
+/// Every `GROUP@PROFILE` a deploy would take: each group with the profiles
+/// all of its apps have a target for.
+fn consists() -> Vec<String> {
+    let targets = store::load_targets().unwrap_or_default();
+    store::load_groups()
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|group| {
+            crate::commands::deploy_group::profiles_of(group, &targets)
+                .into_iter()
+                .map(|profile| format!("{}@{profile}", group.name))
+        })
+        .collect()
+}
+
+/// Every `APP@PROFILE` that names a target.
+fn profiles() -> Vec<String> {
+    let targets = store::load_targets().unwrap_or_default();
+    store::load_apps()
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|app| {
+            crate::remote::profiles(&targets, &app.name)
+                .into_iter()
+                .map(|profile| format!("{}@{profile}", app.name))
+        })
+        .collect()
 }
 
 /// The tunnels the registry holds a record of, open or not.

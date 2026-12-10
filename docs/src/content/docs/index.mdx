@@ -131,6 +131,9 @@ A deploy, a stand checked before one, and the window onto it all - recorded from
 	<Card title="Deploy" icon="cloud-download">
 		Build, upload over SSH/SFTP, restart the service, then ask the stand whether it works - and roll it back by itself when it does not. Only the files the stand does not have yet go; `--diff` shows what would change before anything is written; one command ships one build to several targets; a long restart survives a dropped connection. Every deploy is recorded with its version and commit - `history` lists them, `rollback` sends an earlier build back. To Linux and Windows servers alike.
 	</Card>
+	<Card title="A group deployed as one" icon="list-format">
+		`turnout consist front@stage` sends every app of a group to its `stage` target - the front end and its API together. Every stand is looked at before any is written to, and when one app fails its check, the ones already out go back to what they ran: the whole release, or none of it.
+	</Card>
 	<Card title="A stand that keeps up" icon="random">
 		`turnout watch myapp-stage` deploys the app again whenever its build changes - whatever wrote it - and `--build` builds on every saved source and deploys only a green build. It runs in the background as a job of the app, and every deploy is a notification: one that went through opens the stand, one that failed says why.
 	</Card>

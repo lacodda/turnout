@@ -21,6 +21,8 @@ web dev  ready (bg)    31412  5100  http://web.localhost  12s
 
 `dev`, `build`, `test`, `lint`, `run` and `deploy` all take `-d` / `--detach`. A [tunnel](/turnout/reference/tunnel/) needs no flag: it is a job that only ever runs in the background. A [watch](/turnout/reference/watch/) goes there by itself too - `myapp watch`, a job of the app - unless `--foreground` keeps it in the terminal.
 
+A job belongs to an app, and is named after it: `web deploy`. A [group deployed as one](/turnout/reference/consist/) is one job of the group, `front deploy`.
+
 ## How you hear back
 
 A background job says how it went with a [desktop notification](/turnout/concepts/notifications/): the server is up, the build finished, the deploy went out - or it failed, with the line that says why. A click takes you to the page, the stand or the log. One notification per outcome, none for progress, none for a job you stopped yourself.

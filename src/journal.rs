@@ -39,6 +39,11 @@ pub struct Entry {
 /// Record an action. Failures are swallowed: journaling is never the point of
 /// the command being run.
 pub fn record(action: &str, app: Option<&str>, server: Option<&str>, detail: Option<&str>) {
+    // The unit tests run in this very process, on the data directory of
+    // whoever runs them: a deploy a test makes is none of their actions.
+    if cfg!(test) {
+        return;
+    }
     let entry = Entry {
         at: now_iso8601(),
         action: action.to_string(),

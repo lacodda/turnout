@@ -3033,6 +3033,14 @@ fn complete_lists_live_entity_names() {
         .assert()
         .success();
     turnout(dir.path()).args(["complete", "targets"]).assert().success().stdout("web-staging\n");
+    // What a target is called by its app and profile, and what a group can
+    // be deployed as.
+    turnout(dir.path()).args(["complete", "profiles"]).assert().success().stdout("web@staging\n");
+    turnout(dir.path())
+        .args(["complete", "consists"])
+        .assert()
+        .success()
+        .stdout("contour@staging\n");
     // The two catalogs born in the v0.9 split complete too - their absence
     // went unnoticed until v0.10.1.
     turnout(dir.path()).args(["complete", "credentials"]).assert().success().stdout("deployer\n");

@@ -5,6 +5,8 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::artifact::{self, Artifact, Plan};
+use crate::cli::DeployFlags;
+use crate::commands::jobs::Placement;
 use crate::detached::Remote;
 use crate::history::{self, Outcome};
 use crate::job;
@@ -59,45 +61,46 @@ impl Reached {
     }
 }
 
-/// The switches of one deploy.
-pub struct Flags {
-    pub no_build: bool,
-    pub backup: bool,
-    pub clear: bool,
-    pub no_archive: bool,
-    /// Compare with the server and stop: nothing is written.
-    pub diff: bool,
-    /// With `diff`: the comparison as JSON.
-    pub json: bool,
-    /// Open each stand in the browser once its deploy is through.
-    pub open: bool,
-    pub console: crate::cli::Console,
-}
-
-pub fn run(names: Vec<String>, overrides: remote::Overrides, flags: Flags) -> Result<()> {
-    let targets = resolve_all(names, overrides)?;
-    let verbose = flags.console.verbose;
-    let console = job::Mode::resolve(job::Mode::Quiet, verbose, job::on_terminal());
-    let apps = store::load_apps()?;
-    let is_command = |name: &str| apps.iter().any(|app| app.commands.contains_key(name));
-    if !flags.diff {
-        let placement = crate::commands::jobs::placement("deploy", flags.console, console, &is_command);
-        if placement.detached() {
-            let preferred = placement == crate::commands::jobs::Placement::Preferred;
-            return in_background(&targets, &flags_for(&flags), preferred);
-        }
+impl DeployFlags {
+    /// How the builds show in this terminal: quiet, unless told otherwise.
+    pub(crate) fn mode(&self) -> job::Mode {
+        job::Mode::resolve(job::Mode::Quiet, self.console.verbose, job::on_terminal())
     }
 
-    let artifacts = prepare(&targets, flags.no_build, true, console)?;
+    /// Where the deploy runs. A comparison is for reading, and stays here.
+    pub(crate) fn placement(&self) -> Result<Placement> {
+        if self.diff {
+            return Ok(Placement::Here);
+        }
+        let apps = store::load_apps()?;
+        let is_command = |name: &str| apps.iter().any(|app| app.commands.contains_key(name));
+        Ok(crate::commands::jobs::placement("deploy", self.console, self.mode(), &is_command))
+    }
+
+    /// How the stand is treated, as the flags say.
+    pub(crate) fn options(&self) -> Options {
+        Options {
+            backup: self.backup,
+            clear: self.clear,
+            no_archive: self.no_archive,
+            held: None,
+        }
+    }
+}
+
+pub fn run(names: Vec<String>, overrides: remote::Overrides, flags: DeployFlags) -> Result<()> {
+    let targets = resolve_all(names, overrides)?;
+    let placement = flags.placement()?;
+    if placement.detached() {
+        return in_background(&targets, &flags_for(&flags), placement == Placement::Preferred);
+    }
+
+    let artifacts = prepare(&targets, flags.no_build, true, flags.mode())?;
     if flags.diff {
         return compare_all(&targets, &artifacts, flags.clear, flags.json);
     }
 
-    let options = Options {
-        backup: flags.backup,
-        clear: flags.clear,
-        no_archive: flags.no_archive,
-    };
+    let options = flags.options();
     for (index, target) in targets.iter().enumerate() {
         let shipment = Shipment {
             env: stand_env(target)?,
@@ -120,7 +123,7 @@ pub fn run(names: Vec<String>, overrides: remote::Overrides, flags: Flags) -> Re
 }
 
 /// The build a target sends: its app's, of its build type.
-fn artifact_for<'a>(artifacts: &'a [Artifact], target: &Resolved) -> &'a Artifact {
+pub(crate) fn artifact_for<'a>(artifacts: &'a [Artifact], target: &Resolved) -> &'a Artifact {
     artifacts
         .iter()
         .find(|artifact| artifact.app == target.app.name && artifact.build_type == target.build_type)
@@ -151,10 +154,19 @@ fn resolve_all(names: Vec<String>, overrides: remote::Overrides) -> Result<Vec<R
         }
         seen.push(name.clone());
     }
-    names
-        .into_iter()
-        .map(|name| remote::resolve(Some(name), remote::Overrides::default()))
-        .collect()
+    let mut targets: Vec<Resolved> = Vec::new();
+    for name in names {
+        let target = remote::resolve(Some(name.clone()), remote::Overrides::default())?;
+        // `web-stage` and `web@stage` are one target under two spellings, and
+        // so is an app beside its target on the bound server.
+        if let Some(named) = &target.target
+            && targets.iter().any(|other| other.target.as_ref() == Some(named))
+        {
+            bail!("'{name}' is the target '{named}', which is already named - each target is deployed once");
+        }
+        targets.push(target);
+    }
+    Ok(targets)
 }
 
 /// Build each app once per build type, and walk what it built.
@@ -354,6 +366,7 @@ fn build_variables(app: &crate::model::App, build_type: Option<&str>, targets: &
 }
 
 /// The app's variables as the file a stand reads them from.
+#[derive(Clone)]
 pub struct StandEnv {
     /// Where the file is on the server.
     pub file: String,
@@ -399,6 +412,8 @@ pub struct Shipment<'a> {
     pub remove: Vec<String>,
     /// The deploy whose build this one sends again.
     pub rollback_of: Option<u64>,
+    /// The group this goes out with, as `GROUP@PROFILE`.
+    pub group: Option<String>,
 }
 
 impl<'a> Shipment<'a> {
@@ -409,6 +424,7 @@ impl<'a> Shipment<'a> {
             env: None,
             remove: Vec::new(),
             rollback_of: None,
+            group: None,
         }
     }
 }
@@ -439,9 +455,55 @@ impl Default for Report {
     }
 }
 
-/// Deploy one target: the frame, the work, its record, and what follows a
-/// success.
+/// What a deploy works with beside its target: where its record goes, and how
+/// its server is reached - this machine's history and a real connection,
+/// except in a test.
+pub struct Means<'a> {
+    pub store: &'a history::Store,
+    pub connect: &'a dyn Fn(&Resolved) -> Result<Session>,
+}
+
+/// How a target's server is reached outside a test.
+pub fn dial(target: &Resolved) -> Result<Session> {
+    remote::connect(&target.server, &target.credential)
+}
+
+/// How one target's deploy ended.
+pub struct Shipped {
+    /// The number it was recorded under; `None` when it could not be.
+    pub id: Option<u64>,
+    pub outcome: Outcome,
+    pub result: Result<()>,
+    /// What a failure left on the stand, when it left anything - for whoever
+    /// is not about to change that.
+    pub note: Option<String>,
+}
+
+/// Deploy one target, and do what follows a success.
 pub fn deploy_one(target: &Resolved, shipment: &Shipment, options: &Options, after: After) -> Result<()> {
+    let store = history::Store::open()?;
+    let means = Means { store: &store, connect: &dial };
+    let shipped = ship(target, shipment, options, &means);
+    if let Err(err) = shipped.result {
+        return Err(match shipped.note {
+            Some(note) => err.context(note),
+            None => err,
+        });
+    }
+    // Only once it worked: offering to remember a target that just failed
+    // would be saving a route nobody has driven.
+    if after.offer && target.target.is_none() {
+        offer_target(target)?;
+    }
+    if after.open {
+        println!("Opening {}", target.address);
+        crate::front::open_in_browser(&target.address)?;
+    }
+    Ok(())
+}
+
+/// Send one target its build: the frame, the work, and its record.
+pub fn ship(target: &Resolved, shipment: &Shipment, options: &Options, means: &Means) -> Shipped {
     let (app, server) = (&target.app, &target.server);
     // The frame opens after the build on purpose: the build tool's raw output
     // streams above it, and the checklist below covers only our own phases.
@@ -454,7 +516,7 @@ pub fn deploy_one(target: &Resolved, shipment: &Shipment, options: &Options, aft
     if let Some(unchecked) = &target.unchecked {
         progress::warn(unchecked);
     }
-    let connect = || remote::connect(&target.server, &target.credential);
+    let connect = || (means.connect)(target);
     let at = crate::output::iso8601(SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_secs()).unwrap_or(0));
     let clock = Instant::now();
     let mut report = Report::default();
@@ -465,10 +527,9 @@ pub fn deploy_one(target: &Resolved, shipment: &Shipment, options: &Options, aft
         (Err(_), Reached::Writing | Reached::Uploaded) => Outcome::Partial,
         (Err(_), Reached::BeforeUpload) => Outcome::Failed,
     };
-    let number = keep_record(target, shipment, &report, outcome, at, clock.elapsed(), result.as_ref().err())
-        .map(|id| format!(" #{id}"))
-        .unwrap_or_default();
-    match result {
+    let id = keep_record(means.store, target, shipment, &report, outcome, at, clock.elapsed(), result.as_ref().err());
+    let number = id.map(|id| format!(" #{id}")).unwrap_or_default();
+    let result = match result {
         Ok(files) => {
             let what = target.target.clone().unwrap_or_else(|| app.name.clone());
             let detail = match number.trim_start() {
@@ -477,26 +538,55 @@ pub fn deploy_one(target: &Resolved, shipment: &Shipment, options: &Options, aft
             };
             crate::journal::record("deploy", Some(&what), Some(&server.name), Some(&detail));
             progress::outro(format!("Deploy{number} of '{}' to '{}' finished", app.name, server.name));
-            // Only once it worked: offering to remember a target that just
-            // failed would be saving a route nobody has driven.
-            if after.offer && target.target.is_none() {
-                offer_target(target)?;
-            }
-            if after.open {
-                println!("Opening {}", target.address);
-                crate::front::open_in_browser(&target.address)?;
-            }
             Ok(())
         }
         Err(err) => {
             // Closes the frame so the error prints on a clean line below it.
             progress::outro_error(format!("Deploy{number} of '{}' to '{}' failed", app.name, server.name));
-            match report.reached.note(&target.path) {
-                Some(note) => Err(err.context(note)),
-                None => Err(err),
-            }
+            Err(err)
         }
+    };
+    let note = result.is_err().then(|| report.reached.note(&target.path)).flatten();
+    Shipped { id, outcome, result, note }
+}
+
+/// Put a target's stand back on a backup taken before it was deployed to:
+/// the files, the restart and the check, as a deploy that failed its check
+/// does - only later, because what failed was another target of its group.
+pub fn put_back(target: &Resolved, backup: &str, why: &str, means: &Means) -> PutBack {
+    progress::intro(format!("Putting {} back: {why}", label(target)));
+    let mut reached = Reached::Uploaded;
+    let result = put_back_over_ssh(target, backup, means, &mut reached);
+    let files = reached == Reached::RolledBack;
+    match &result {
+        Ok(_) => progress::outro(format!("{} is back on what it ran before", label(target))),
+        Err(_) if files => progress::outro_error(format!("The files of {} are back, its restart failed", label(target))),
+        Err(_) => progress::outro_error(format!("{} could not be put back", label(target))),
     }
+    PutBack { files, result }
+}
+
+/// How putting a stand back on its backup ended.
+pub struct PutBack {
+    /// Whether the old files are in place - they can be with the restart
+    /// failed after them.
+    pub files: bool,
+    /// How the stand answers now, or what failed.
+    pub result: Result<String>,
+}
+
+fn put_back_over_ssh(target: &Resolved, backup: &str, means: &Means, reached: &mut Reached) -> Result<String> {
+    let connect = || (means.connect)(target);
+    let where_to = target.connection_label();
+    let step = Step::start(format!("Connecting to {where_to} ..."));
+    let mut session = connect()?;
+    let dialect = remote::dialect(&session, &target.server)?;
+    step.done(format!("Connected to {where_to}"));
+    let after = roll_back(&mut session, dialect, target, backup, &connect, reached)?;
+    // It stays, as the one a failed check rolled back to does - and counts
+    // against what the stand keeps.
+    crate::commands::backup::keep_only(&session, dialect, target);
+    Ok(after)
 }
 
 /// Write the deploy's record, and keep its build when it left files on the
@@ -504,7 +594,9 @@ pub fn deploy_one(target: &Resolved, shipment: &Shipment, options: &Options, aft
 ///
 /// Best-effort: the deploy happened either way, and a record that could not
 /// be written must not turn a deploy that went out into an error.
+#[allow(clippy::too_many_arguments)]
 fn keep_record(
+    store: &history::Store,
     target: &Resolved,
     shipment: &Shipment,
     report: &Report,
@@ -514,7 +606,6 @@ fn keep_record(
     error: Option<&anyhow::Error>,
 ) -> Option<u64> {
     let attempt = || -> Result<u64> {
-        let store = history::Store::open()?;
         let artifact = shipment.artifact;
         let build = if outcome.wrote() {
             let digest = artifact.digest()?.to_string();
@@ -544,6 +635,8 @@ fn keep_record(
             check: report.check.clone(),
             build,
             rollback_of: shipment.rollback_of,
+            group: shipment.group.clone(),
+            undone_by: None,
         };
         let id = store.add(&mut record)?;
         // Housekeeping, so it may fail quietly: an extra build on disk until
@@ -646,7 +739,7 @@ pub(crate) fn route_words(target: &Resolved, command: &str) -> Result<Vec<String
 }
 
 /// The deploy switches, spelled the way the CLI reads them.
-fn flags_for(flags: &Flags) -> Vec<&'static str> {
+pub(crate) fn flags_for(flags: &DeployFlags) -> Vec<&'static str> {
     [
         (flags.no_build, "--no-build"),
         (flags.backup, "--backup"),
@@ -689,17 +782,24 @@ pub struct Options {
     pub backup: bool,
     pub clear: bool,
     pub no_archive: bool,
+    /// A backup of the stand somebody took for this deploy already, and
+    /// looks after: the deploy rolls back to it when its check fails, takes
+    /// none of its own, and leaves it where it is.
+    pub held: Option<String>,
 }
 
 /// Why a backup is taken, which decides what becomes of it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kept {
+pub(crate) enum Kept {
     /// Asked for with `--backup`: it stays.
     Asked,
     /// Taken only so a failed check has something to roll back to: removed
     /// once the check passes, or every checked deploy would leave an archive
     /// behind until the disk is full.
     ForRollback,
+    /// Taken before the deploy for the whole group it goes out with
+    /// ([`Options::held`]): whoever took it says when it goes.
+    Held,
 }
 
 /// Every phase that talks to the server, in checklist order.
@@ -721,12 +821,15 @@ fn deploy_over_ssh(target: &Resolved, shipment: &Shipment, options: &Options, re
     step.done(format!("Connected to {where_to}"));
     remote::check_quotable(dialect, &[&path.dir])?;
 
-    let kept = if options.backup {
+    let kept = if options.held.is_some() {
+        Some(Kept::Held)
+    } else if options.backup {
         Some(Kept::Asked)
     } else {
         target.health.as_ref().map(|_| Kept::ForRollback)
     };
     let backup = match kept {
+        Some(Kept::Held) => options.held.clone(),
         Some(kept) => back_up(&session, dialect, &path.dir, kept)?,
         None => None,
     };
@@ -986,7 +1089,7 @@ fn compare_with_stand(session: &Session, dialect: Dialect, dir: &str, plan: &Pla
 
 /// `file` relative to `dir`, written with `/` the way a listing writes it -
 /// when it is under `dir` at all.
-fn beneath(dir: &str, file: &str) -> Option<String> {
+pub(crate) fn beneath(dir: &str, file: &str) -> Option<String> {
     let dir = dir.replace('\\', "/");
     let file = file.replace('\\', "/");
     file.strip_prefix(&format!("{}/", dir.trim_end_matches('/'))).map(str::to_string)
@@ -1092,7 +1195,7 @@ fn fail_and_roll_back(
 }
 
 /// Take the backup a deploy needs, or say why there is none.
-fn back_up(session: &Session, dialect: Dialect, dir: &str, kept: Kept) -> Result<Option<String>> {
+pub(crate) fn back_up(session: &Session, dialect: Dialect, dir: &str, kept: Kept) -> Result<Option<String>> {
     if !remote::dir_exists(session, dialect, dir) {
         // A first deploy: nothing there to keep, and tar would fail on a
         // directory that does not exist.
@@ -1107,6 +1210,7 @@ fn back_up(session: &Session, dialect: Dialect, dir: &str, kept: Kept) -> Result
     match kept {
         Kept::Asked => step.done(format!("Backup {name} created in {}", remote::backups_dir(dir))),
         Kept::ForRollback => step.done(format!("Backup {name} kept for a rollback until the check passes")),
+        Kept::Held => step.done(format!("Backup {name} of {dir} kept until the whole group is through")),
     }
     Ok(Some(name))
 }
@@ -1231,7 +1335,7 @@ struct Compared {
 }
 
 /// `--diff`: compare the build with every target, write nothing.
-fn compare_all(targets: &[Resolved], artifacts: &[Artifact], clear: bool, json: bool) -> Result<()> {
+pub(crate) fn compare_all(targets: &[Resolved], artifacts: &[Artifact], clear: bool, json: bool) -> Result<()> {
     let mut all = Vec::new();
     for target in targets {
         let artifact = artifact_for(artifacts, target);
@@ -1443,7 +1547,7 @@ fn upload(session: &Session, remote_root: &str, plan: &Plan, reached: &mut Reach
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn a_path(restart: Option<&str>) -> crate::model::Path {
@@ -1520,7 +1624,7 @@ mod tests {
         (port, asked)
     }
 
-    fn a_target(dir: &str, restart: Option<&str>, health: Option<HealthCheck>, address: &str) -> Resolved {
+    pub(crate) fn a_target(dir: &str, restart: Option<&str>, health: Option<HealthCheck>, address: &str) -> Resolved {
         Resolved {
             app: crate::model::App {
                 name: "web".into(),
@@ -1632,13 +1736,13 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2), "a zero wait asks once");
     }
 
-    fn a_build(files: &[(&str, &str)]) -> (tempfile::TempDir, Artifact) {
+    pub(crate) fn a_build(files: &[(&str, &str)]) -> (tempfile::TempDir, Artifact) {
         a_build_of(files, "x")
     }
 
     /// A build whose every chunk differs from [`a_build`]'s: against a stand
     /// that has one, it is enough changed files to go as an archive.
-    fn a_rebuild(files: &[(&str, &str)]) -> (tempfile::TempDir, Artifact) {
+    pub(crate) fn a_rebuild(files: &[(&str, &str)]) -> (tempfile::TempDir, Artifact) {
         a_build_of(files, "y")
     }
 
@@ -1658,7 +1762,7 @@ mod tests {
         (root, artifact)
     }
 
-    fn backups(dir: &Path) -> Vec<String> {
+    pub(crate) fn backups(dir: &Path) -> Vec<String> {
         let backups = std::path::PathBuf::from(remote::backups_dir(&dir.display().to_string()));
         match std::fs::read_dir(backups) {
             Ok(entries) => entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect(),
@@ -1687,11 +1791,7 @@ mod tests {
             wait: Some(1),
         };
         let target = a_target(&dir, Some(restart), Some(check), "http://127.0.0.1:1");
-        let options = Options {
-            backup: false,
-            clear: false,
-            no_archive: false,
-        };
+        let options = Options::default();
 
         let (_v1, first) = a_build(&[("health.txt", "ok"), ("index.html", "v1")]);
         let mut report = Report::default();
@@ -1758,6 +1858,7 @@ mod tests {
             backup: false,
             clear: false,
             no_archive: false,
+            ..Options::default()
         };
         let (_build, build) = a_build(&[("index.html", "v1")]);
         let mut report = Report::default();
@@ -1790,6 +1891,7 @@ mod tests {
             backup: true,
             clear: false,
             no_archive: false,
+            ..Options::default()
         };
         let mut report = Report::default();
         let err = format!(
@@ -2416,6 +2518,7 @@ mod tests {
             artifact: &again,
             remove,
             rollback_of: Some(1),
+            group: None,
         };
         deploy_over_ssh(&target, &shipment, &Options::default(), &mut Report::default(), &connect).unwrap();
         assert_eq!(std::fs::read_to_string(site.join("index.html")).unwrap(), "v1");

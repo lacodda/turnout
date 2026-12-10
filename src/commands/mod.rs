@@ -7,6 +7,7 @@ pub mod cookie;
 pub mod copy;
 pub mod credential;
 pub mod deploy;
+pub mod deploy_group;
 pub mod deploy_setup;
 pub mod doctor;
 pub mod doctor_server;

@@ -6,6 +6,9 @@
 //! server-side backup would also put back - uploads, a database's files in the
 //! deploy directory - is left as it is: a rollback is about the code.
 
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use anyhow::{Result, bail};
 
 use crate::artifact::{self, Artifact};
@@ -52,31 +55,14 @@ pub fn run(target: Option<String>, to: Option<String>) -> Result<()> {
             record.outcome.word()
         );
     }
-    let digest = record.build.as_deref().unwrap_or_default();
-    let Some(kept) = store.build(digest) else {
+    let Some(kept) = KeptBuild::of(&store, record)? else {
         bail!(
             "the build #{} sent is no longer kept - turnout keeps the builds of the last {} deploys to each stand",
             record.id,
             history::KEEP_BUILDS
         );
     };
-    let archive = std::fs::read(&kept)?;
-
-    // The build's files, as a deploy walks them: the upload is the same code
-    // path whether it goes as this archive or file by file.
-    let unpacked = Scratch::new(record.id)?;
-    artifact::unpack(&archive, &unpacked.0)?;
-    let plan = artifact::plan_upload(&unpacked.0)?;
-    let own = artifact::files_in(&archive)?;
-    let (remove, unknown) = history::added_since(&store, &records, record, &own)?;
-    let source = Source {
-        version: record.version.clone(),
-        commit: record.commit.clone(),
-    };
-    let mut build = Artifact::packed(&route.app.name, plan, archive, source);
-    // The build type it was: a rollback sends that build again, and its
-    // record says what went out, not what the target ships today.
-    build.build_type = record.build_type.clone();
+    let (remove, unknown) = history::added_since(&store, &records, record, &kept.files)?;
 
     println!("{}", describe(record));
     if !unknown.is_empty() {
@@ -87,14 +73,53 @@ pub fn run(target: Option<String>, to: Option<String>) -> Result<()> {
         ));
     }
     let shipment = Shipment {
-        artifact: &build,
+        artifact: &kept.artifact,
         // The stand's variables as they are now: a rollback puts back a
         // build, not the secrets of the day it was made.
         env: deploy::stand_env(&route)?,
         remove,
         rollback_of: Some(record.id),
+        group: None,
     };
     deploy::deploy_one(&route, &shipment, &Options::default(), After { open: false, offer: false })
+}
+
+/// The build an earlier deploy sent, ready to go out again.
+pub struct KeptBuild {
+    pub artifact: Artifact,
+    /// Its files, by their path relative to the deploy directory.
+    pub files: BTreeSet<String>,
+    /// Where they are unpacked: the artifact's plan points into it.
+    _unpacked: Scratch,
+}
+
+impl KeptBuild {
+    /// The build `record` sent; `None` when it is no longer kept.
+    pub fn of(store: &history::Store, record: &Record) -> Result<Option<Self>> {
+        let Some(kept) = record.build.as_deref().and_then(|digest| store.build(digest)) else {
+            return Ok(None);
+        };
+        let archive = std::fs::read(&kept)?;
+        // The build's files, as a deploy walks them: the upload is the same
+        // code path whether it goes as this archive or file by file.
+        let unpacked = Scratch::new(record.id)?;
+        artifact::unpack(&archive, &unpacked.0)?;
+        let plan = artifact::plan_upload(&unpacked.0)?;
+        let files = artifact::files_in(&archive)?;
+        let source = Source {
+            version: record.version.clone(),
+            commit: record.commit.clone(),
+        };
+        let mut artifact = Artifact::packed(&record.app, plan, archive, source);
+        // The build type it was: a rollback sends that build again, and its
+        // record says what went out, not what the target ships today.
+        artifact.build_type = record.build_type.clone();
+        Ok(Some(Self {
+            artifact,
+            files,
+            _unpacked: unpacked,
+        }))
+    }
 }
 
 /// The route a recorded deploy took, as the catalogs name it today.
@@ -157,7 +182,11 @@ struct Scratch(std::path::PathBuf);
 
 impl Scratch {
     fn new(id: u64) -> Result<Self> {
-        let dir = std::env::temp_dir().join(format!("turnout-rollback-{}-{id}", std::process::id()));
+        // Counted as well as numbered: a group keeps several builds unpacked
+        // at once, and two of one number must not share a directory.
+        static MADE: AtomicUsize = AtomicUsize::new(0);
+        let made = MADE.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("turnout-rollback-{}-{id}-{made}", std::process::id()));
         // Left over by a run that was killed: its files would join this build.
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;

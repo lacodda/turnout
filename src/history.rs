@@ -171,6 +171,15 @@ pub struct Record {
     /// The deploy whose build this one sent again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollback_of: Option<u64>,
+    /// The group this deploy went out with, as `GROUP@PROFILE` (v1.8.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// The deploy that failed and took this one back with it: the two went
+    /// out as one group, and this stand was put back from its backup
+    /// (v1.8.0). One put back by sending the build before it again has a
+    /// record of that, with `rollback_of`, and stays as it was itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone_by: Option<u64>,
 }
 
 impl Record {
@@ -245,6 +254,18 @@ impl Store {
                 Err(err) => return Err(err).with_context(|| format!("cannot create {}", path.display())),
             }
         }
+    }
+
+    /// Write a record again under its own number: a deploy that went through
+    /// and was taken back afterwards did not end the way its record says.
+    ///
+    /// Written aside and renamed, so a history read at this moment finds the
+    /// record as it was or as it is now, never half of one.
+    pub fn amend(&self, record: &Record) -> Result<()> {
+        let path = self.dir.join(format!("{:06}.json", record.id));
+        let partial = self.dir.join(format!("{:06}.{}.partial", record.id, std::process::id()));
+        std::fs::write(&partial, serde_json::to_vec_pretty(record)?).with_context(|| format!("cannot write {}", partial.display()))?;
+        std::fs::rename(&partial, &path).with_context(|| format!("cannot write {}", path.display()))
     }
 
     /// The highest number taken so far; 0 when there is none.
@@ -360,13 +381,17 @@ pub fn origin<'a>(records: &'a [Record], record: &'a Record) -> &'a Record {
     current
 }
 
+/// The deploy whose files are on a stand: the newest one there that wrote
+/// any - a partial one too, since its files are what is on the server.
+pub fn running<'a>(records: &'a [Record], server: &str, dir: &str) -> Option<&'a Record> {
+    records.iter().rev().find(|record| record.on(server, dir) && record.outcome.wrote())
+}
+
 /// The deploy a plain `rollback` goes back to on a stand: the newest one that
 /// went through before the deploy whose build the stand runs now.
 ///
-/// What the stand runs is the newest deploy there that wrote files - a
-/// partial one too, since its files are what is on the server. A deploy that
-/// was itself a rollback stands for the deploy it sent again, so rolling back
-/// twice goes two steps back rather than to and fro.
+/// A deploy that was itself a rollback stands for the deploy it sent again,
+/// so rolling back twice goes two steps back rather than to and fro.
 ///
 /// A rollback that went through *before* the running deploy is a build the
 /// stand ran, the same as any other, and may be the answer: after #1 A, #2 B,
@@ -376,16 +401,14 @@ pub fn origin<'a>(records: &'a [Record], record: &'a Record) -> &'a Record {
 /// rollback's own record: it sent the same build as the deploy it stands for,
 /// and only the deploys after it can have left files that build lacks.
 pub fn previous<'a>(records: &'a [Record], server: &str, dir: &str) -> Result<&'a Record> {
-    let on_stand: Vec<&Record> = records.iter().filter(|record| record.on(server, dir)).collect();
-    let Some(live) = on_stand.iter().rev().find(|record| record.outcome.wrote()) else {
+    let Some(live) = running(records, server, dir) else {
         bail!("no deploy to {dir} on '{server}' is recorded on this machine - nothing to roll back");
     };
     let running = origin(records, live);
-    on_stand
+    records
         .iter()
         .rev()
-        .find(|record| record.id < running.id && record.outcome == Outcome::Deployed)
-        .copied()
+        .find(|record| record.on(server, dir) && record.id < running.id && record.outcome == Outcome::Deployed)
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "the stand runs the build of #{}, and no earlier deploy there went through - name one with --to, see `turnout history`",
@@ -536,7 +559,30 @@ pub(crate) mod tests {
             check: None,
             build: build.map(str::to_string),
             rollback_of: None,
+            group: None,
+            undone_by: None,
         }
+    }
+
+    /// A deploy taken back afterwards is written again under its own number,
+    /// and the stand no longer counts as running it.
+    #[test]
+    fn a_deploy_taken_back_is_amended_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().to_path_buf());
+        store.add(&mut a_record(0, "/srv/a", Outcome::Deployed, Some("a"))).unwrap();
+        let mut second = a_record(0, "/srv/a", Outcome::Deployed, Some("b"));
+        store.add(&mut second).unwrap();
+        assert_eq!(running(&store.all().unwrap(), "stand", "/srv/a").unwrap().id, 2);
+
+        second.outcome = Outcome::RolledBack;
+        second.undone_by = Some(3);
+        store.amend(&second).unwrap();
+        let records = store.all().unwrap();
+        assert_eq!(records.len(), 2, "no second record of it");
+        assert_eq!(records[1].undone_by, Some(3));
+        assert_eq!(running(&records, "stand", "/srv/a").unwrap().id, 1);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "nothing left beside the records");
     }
 
     /// Numbers are claimed by creating the file: a number some other deploy

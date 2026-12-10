@@ -44,6 +44,20 @@ _turnout_dynamic() {
     fi
 
     local kind="" extra=""
+
+    # bash breaks words at `@`, so `front@st` arrives as three: complete what
+    # follows the `@` from the names that begin with what precedes it.
+    # A lone `@` is itself the word being completed, and is put back with it.
+    if [[ "${COMP_WORDS[1]}" =~ ^(deploy|consist|watch|rollback|restore|backup|open|history|ssh|exec)$ ]]; then
+        local before="" at=""
+        if [[ "${cur}" == "@" ]]; then before="${prev}"; at="@"; cur="@"
+        elif [[ "${prev}" == "@" && ${COMP_CWORD} -ge 3 ]]; then before="${COMP_WORDS[COMP_CWORD-2]}"; fi
+        if [[ -n "${before}" ]]; then
+            COMPREPLY=( $(compgen -W "$( { _turnout_names consists; _turnout_names profiles; } | sed -n "s/^${before}@/${at}/p")" -- "${cur}") )
+            return 0
+        fi
+    fi
+
     case "${COMP_WORDS[1]}" in
         use)
             # `use TARGET SERVER`: first word is an app or a group, second a server.
@@ -66,6 +80,10 @@ _turnout_dynamic() {
         deploy)
             # Named deploy targets - as many as the deploy goes to - or apps.
             [[ ${COMP_CWORD} -ge 2 ]] && kind="targets"
+            ;;
+        consist)
+            # A group and the profile it goes to.
+            [[ ${COMP_CWORD} -eq 2 ]] && kind="consists"
             ;;
         restore|rollback|watch)
             # A named deploy target, or an app to use its target on the bound server.
@@ -131,6 +149,7 @@ _turnout_dynamic() {
         --path) kind="paths" ;;
         --type|--build-type) kind="builds" ;;
         --template) kind="templates" ;;
+        --group) kind="consists" ;;
     esac
 
     if [[ -n "${kind}" ]]; then

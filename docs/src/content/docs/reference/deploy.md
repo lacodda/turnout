@@ -7,6 +7,7 @@ sidebar:
 
 ```bash
 turnout deploy [TARGET...] [-s SERVER] [-C CREDENTIAL] [-p PATH] [-t TYPE] [-n] [-b] [-c] [-A] [--diff [--json]] [-o] [-v | -d | --foreground]
+turnout deploy --group GROUP@PROFILE [...]
 ```
 
 Builds the app, uploads the artifacts to the target directory over SFTP, restarts the service and - when the target says how - checks that the stand works, rolling it back when it does not. Every deploy is recorded with its build, so [`history`](/turnout/reference/history/) shows what went where and [`rollback`](/turnout/reference/rollback/) sends an earlier build again. One command, using the same apps, servers, credentials and paths as everything else.
@@ -15,6 +16,7 @@ Builds the app, uploads the artifacts to the target directory over SFTP, restart
 
 | Flag | Meaning |
 | --- | --- |
+| `-g, --group <GROUP@PROFILE>` | Deploy every app of a [group](/turnout/reference/group/) to its target `APP-PROFILE`, all of them or none - see [A group as one](#a-group-as-one) |
 | `-s, --server <SERVER>` | Server for this run only, overriding the target's |
 | `-C, --credential <NAME>` | Credential for this run only, overriding the target's (the server's when there is no target) |
 | `-p, --path <NAME>` | Named path for this run only, overriding the target's (picked on a terminal when there is no target) |
@@ -32,7 +34,7 @@ Builds the app, uploads the artifacts to the target directory over SFTP, restart
 
 ## What happens
 
-1. **Resolve.** `TARGET` is a [target](/turnout/reference/target/) name (`myapp-prod`) or an app name (`myapp`, using that app's target on its current [binding](/turnout/reference/use/)). Name several to deploy them in one go - see [Several targets](#several-targets). With no argument, the app comes from the current directory and the server from its binding; if that pair has a target, it is used. If it does not, turnout asks which path to deploy into on a terminal, then offers to save the answer as a target so it is asked once rather than every time. `--server`, `--credential` or `--path` override the resolved target's fields for this run only.
+1. **Resolve.** `TARGET` is a [target](/turnout/reference/target/) name (`myapp-prod`), an app at a [profile](/turnout/reference/target/#profiles) (`myapp@prod`, the same target) or an app name (`myapp`, using that app's target on its current [binding](/turnout/reference/use/)). Name several to deploy them in one go - see [Several targets](#several-targets). With no argument, the app comes from the current directory and the server from its binding; if that pair has a target, it is used. If it does not, turnout asks which path to deploy into on a terminal, then offers to save the answer as a target so it is asked once rather than every time. `--server`, `--credential` or `--path` override the resolved target's fields for this run only.
 2. **Build.** The app's `build` command runs - or the `build-TYPE` command of the [build type](#build-types) the target ships (skip with `--no-build`); a failing build aborts the deploy, printing the output that explains why. While it succeeds the build shows a loader and its elapsed time, the same way [`turnout build`](/turnout/reference/run/) does - see [the quiet console](/turnout/concepts/quiet-console/). `--verbose` streams it instead.
 3. **Plan.** The artifact directory is walked to count files and bytes, so the upload can report a percentage and an ETA. An empty artifact directory aborts the deploy before anything is sent. A deploy that did not build checks whether a source changed since the last build - see [A build older than its sources](#a-build-older-than-its-sources).
 4. **Connect.** SSH to the server's host and port as the credential's user, with the credential's key file or the password stored in the keyring under its name.
@@ -162,6 +164,16 @@ Each app is built **once** per [build type](#build-types), before any server is 
 
 `--server`, `--credential`, `--path` and `--build-type` change one deploy, so they take a single target.
 
+The targets that went out before the failure stay out. When they are parts of one release, deploy them [as a group](#a-group-as-one) instead.
+
+## A group as one
+
+```bash
+turnout deploy --group front@stage      # or: turnout consist front@stage
+```
+
+Deploys every app of the group `front` to its target `APP-stage`, and takes the ones that went out back when any of them fails: the stands end up on the new release together, or on what they ran before. Every stand is asked whether it answers, and what it goes back to, before any of them is written to. [`consist`](/turnout/reference/consist/) is the same command under a shorter name, and its page has the whole story.
+
 ## Build types
 
 An app that builds in more than one way has a command per way: `build` for the release, `build-next` and `build-multi` beside it (see [build types](/turnout/reference/run/#build-types)). A [target](/turnout/reference/target/#build-type) names the type it ships, and its deploy runs that command and uploads the directory that type leaves - its own when the app names one, `dist` otherwise:
@@ -176,7 +188,7 @@ turnout deploy web-next
 
 `--build-type` ships another type to a target's stand for one run - `turnout deploy web-staging --build-type next` tries the next build where the release usually goes - and is recorded under the target's name, checked by its health check like any of its deploys. `--build-type ""` ships the default build.
 
-Two types of one app that leave the same directory cannot go out in one run: the build is packed when it is sent, after every build of the run has finished, so the second would overwrite the first and go to both stands. Such a run is refused before anything is built; give a type its own directory (`--dist next=dist-next`), or deploy them one run at a time. [`turnout history`](/turnout/reference/history/) says which type each deploy shipped. In the background, the targets of one command must share an app: a [background job](/turnout/concepts/background-jobs/) belongs to one.
+Two types of one app that leave the same directory cannot go out in one run: the build is packed when it is sent, after every build of the run has finished, so the second would overwrite the first and go to both stands. Such a run is refused before anything is built; give a type its own directory (`--dist next=dist-next`), or deploy them one run at a time. [`turnout history`](/turnout/reference/history/) says which type each deploy shipped. In the background, the targets of one command must share an app, or be [a group](#a-group-as-one): a [background job](/turnout/concepts/background-jobs/) belongs to one or the other.
 
 ## A restart that outlives the connection
 
@@ -297,6 +309,8 @@ Setting a *POSIX* remote directory from Git Bash needs care: it rewrites `/var/w
 ```bash
 turnout deploy                          # from the project dir, to the bound server
 turnout deploy myapp-prod               # by target name, from any directory
+turnout deploy myapp@prod               # the same target, by app and profile
+turnout deploy --group front@prod       # every app of 'front' to its prod target, or none
 turnout deploy myapp --server prod      # by app name, on a chosen server
 turnout deploy myapp-prod --backup --clear   # archive, then leave only the build
 turnout deploy myapp-prod --no-build         # upload what is already built

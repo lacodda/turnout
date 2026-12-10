@@ -36,7 +36,7 @@ Sending the build of #12 · 1.4.0 · 1a2b3c4 · deployed 3d 04h ago again
 └ Deploy #15 of 'myapp' to 'prod' finished
 ```
 
-`TARGET` resolves like [`deploy`](/turnout/reference/deploy/)'s: a target, an app on its bound server, or the app of the current directory. turnout goes to the deploy **before the one the stand runs now**:
+`TARGET` resolves like [`deploy`](/turnout/reference/deploy/)'s: a target, `APP@PROFILE`, an app on its bound server, or the app of the current directory. turnout goes to the deploy **before the one the stand runs now**:
 
 - The stand runs the newest deploy there that left files - a `deployed` one, or an `uploaded, restart failed` one, whose files are what is on the server. Deploys that failed or were rolled back changed nothing and are passed over.
 - A rollback stands for the deploy it sent again, so `rollback` twice goes two steps back, not back and forth.
@@ -60,5 +60,7 @@ That is the difference from [`turnout restore`](/turnout/reference/backup/#resto
 - **When a later deploy's build is gone**, the files only it added cannot be known; the rollback says which deploys those are, and leaves their files.
 - **The route is the catalog's today.** If the path now points at another directory, the rollback is refused rather than sending the build somewhere it never ran.
 - **The history is this machine's**, so the build of a deploy made elsewhere is not here to send.
+
+A [group](/turnout/reference/consist/) that fails does this by itself for the targets that had gone out. One that went through and turned out wrong is taken back target by target: `turnout rollback web@stage`, then `turnout rollback api@stage`.
 
 The rollback is a deploy of its own: it is recorded with its number, shows as `deployed (rollback to #12)` in the history, and fails - and is rolled back - the same way any deploy does.

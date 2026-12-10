@@ -10,6 +10,7 @@ A job in your terminal speaks there. A [job in the background](/turnout/concepts
 | A dev server (or any `run` command) came up | `myapp is ready` - its address and how long it took | The address: the app's front door, or the one the server printed |
 | A build, test, lint or custom command finished | `myapp build finished` - how long it took | Its log |
 | A deploy went out | `myapp deployed` - the stand and how long it took | The stand's address |
+| A [group](/turnout/reference/consist/) went out as one | `front deployed` - how long it took | Its log |
 | Anything failed | `myapp build failed` - the line of output most likely to say why, the exit code, and the command that shows the rest | The log of that failure, [kept aside](/turnout/concepts/background-jobs/#a-failure-is-kept) |
 | A server that had come up ended by itself | `myapp stopped` - how long it ran | Its log |
 | The [gateway](/turnout/concepts/gateway/#when-a-stand-misbehaves) found a stand down | `staging answers 502` (or `does not answer`) | The stand itself |

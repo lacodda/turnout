@@ -5,8 +5,8 @@
 //! an SSH server written for the tests. What they cannot show is the real
 //! sshd around it: its sessions, its SFTP server, its profiles, which account
 //! it reads which authorized-keys file for and which ACL it accepts on that
-//! file. These tests deploy, back up, restore, roll back, write a stand's
-//! variables, and install and rotate keys against the real thing, and read the result straight off the disk -
+//! file. These tests deploy - one target and a group as one - back up,
+//! restore, roll back, write a stand's variables, and install and rotate keys against the real thing, and read the result straight off the disk -
 //! the server is this machine.
 //!
 //! Every test is `#[ignore]`d: it needs the server, and a plain `cargo test`
@@ -369,6 +369,96 @@ fn a_windows_server_lives_through_every_kind_of_deploy() {
     ok(data, &["deploy", "web-win", "--no-build", "--clear"]);
     assert_landed(&site, SECOND_BUILD);
     assert_absent(&site, "stray.txt");
+}
+
+/// A group goes to a Windows server as one: the front end that went out is
+/// taken back when the API after it fails its check - through the history
+/// where this machine knows what the stand ran, and from a backup where it
+/// does not.
+#[test]
+#[ignore = "needs the Windows server tools/ci/windows-sshd.ps1 stands up"]
+fn a_group_is_deployed_whole_or_not_at_all() {
+    let stand = Stand::from_env();
+    let data = catalog(&stand);
+    let data = data.path();
+    add_login(data, "admin", &stand.admin);
+    let root = stand.dir.join("a group");
+    let _ = std::fs::remove_dir_all(&root);
+    let site = |app: &str| root.join(app);
+    let dist = |app: &str| data.join(app).join("dist");
+    for app in ["web", "api"] {
+        build(&dist(app), FIRST_BUILD);
+        ok(data, &["path", "add", app, "--dir", &site(app).display().to_string()]);
+        ok(data, &["app", "add", app, "--path", &data.join(app).display().to_string(), "--dist", "dist"]);
+        let target = format!("{app}-win");
+        ok(
+            data,
+            &[
+                "target",
+                "add",
+                &target,
+                "--app",
+                app,
+                "--server",
+                "win",
+                "--credential",
+                "admin",
+                "--path",
+                app,
+            ],
+        );
+    }
+    ok(
+        data,
+        &["target", "edit", "api-win", "--health-command", "findstr ok health.txt", "--health-wait", "4"],
+    );
+    ok(data, &["group", "add", "front", "--app", "web", "--app", "api"]);
+
+    let said = ok(data, &["deploy", "--group", "front@win", "--no-build"]);
+    assert!(said.contains("Deployed front@win: web-win, api-win."), "{said}");
+    assert_landed(&site("web"), FIRST_BUILD);
+
+    // This machine's own deploy: the build of #1 goes out again.
+    std::fs::write(site("web").join("upload.txt"), "the app's own\n").unwrap();
+    build(&dist("web"), SECOND_BUILD);
+    build(&dist("api"), BROKEN_BUILD);
+    let said = fails(data, &["consist", "front@win", "--no-build"]);
+    assert!(said.contains("web-win  back on the build of #1"), "{said}");
+    for app in ["web", "api"] {
+        assert_landed(&site(app), FIRST_BUILD);
+    }
+    assert_absent(&site("web"), "assets/new.js");
+    assert!(site("web").join("upload.txt").exists(), "{said}");
+    assert!(backups(&site("web")).is_empty(), "no backup was needed: {:?}", backups(&site("web")));
+
+    // Edited on the server since: it is that which comes back.
+    std::fs::write(site("web").join("index.html"), "by hand\n").unwrap();
+    let said = fails(data, &["consist", "front@win", "--no-build"]);
+    assert!(said.contains("back from the backup"), "{said}");
+    assert_landed(&site("web"), &[("index.html", "by hand\n"), ("assets/app.js", "console.log('first');\n")]);
+    assert_absent(&site("web"), "assets/new.js");
+
+    let history = json(data, &["history", "front@win", "--json"]);
+    let ends: Vec<(u64, &str, &serde_json::Value)> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|deploy| (deploy["id"].as_u64().unwrap(), deploy["outcome"].as_str().unwrap(), &deploy["undone_by"]))
+        .collect();
+    let never = serde_json::Value::Null;
+    assert_eq!(
+        ends,
+        vec![
+            (1, "deployed", &never),
+            (2, "deployed", &never),
+            (3, "deployed", &never),
+            (4, "rolled_back", &never),
+            (5, "deployed", &never),
+            (6, "rolled_back", &serde_json::json!(7)),
+            (7, "rolled_back", &never),
+        ],
+        "{history:#}"
+    );
 }
 
 /// The private key turnout generated for `credential`, which `key setup`

@@ -39,13 +39,21 @@ pub fn run(name: Option<String>, limit: usize, show: Option<String>, diff: Optio
     })
 }
 
-/// The newest `limit` deploys of `name` - a target or an app - or of all.
+/// The newest `limit` deploys of `name` - a target, an app, `APP@PROFILE` or
+/// the `GROUP@PROFILE` a group went out as - or of all.
 fn chosen(store: &history::Store, records: &[Record], name: Option<&str>, limit: usize) -> Vec<DeployView> {
+    // The records themselves are asked, not the catalog: a target removed
+    // since still has its history.
+    let of = |record: &&Record, name: &str| {
+        record.target.as_deref() == Some(name)
+            || record.app == name
+            || record.group.as_deref() == Some(name)
+            || name
+                .split_once('@')
+                .is_some_and(|(app, profile)| record.app == app && record.target.as_deref() == Some(&crate::model::target_name(app, profile)))
+    };
     let mut chosen: Vec<&Record> = match name {
-        Some(name) => records
-            .iter()
-            .filter(|record| record.target.as_deref() == Some(name) || record.app == name)
-            .collect(),
+        Some(name) => records.iter().filter(|record| of(record, name)).collect(),
         None => records.iter().collect(),
     };
     if chosen.len() > limit {
@@ -94,6 +102,10 @@ pub struct DeployView {
     pub check: Option<Check>,
     /// The deploy whose build this one sent again.
     pub rollback_of: Option<u64>,
+    /// The group it went out with, as `GROUP@PROFILE`.
+    pub group: Option<String>,
+    /// The deploy of the same group that failed and took this one back.
+    pub undone_by: Option<u64>,
     /// Whether its build is still kept, so `rollback --to` can send it.
     pub build_kept: bool,
     #[serde(skip)]
@@ -121,6 +133,8 @@ fn view(store: &history::Store, record: &Record) -> DeployView {
         restart: record.restart.clone(),
         check: record.check.clone(),
         rollback_of: record.rollback_of,
+        group: record.group.clone(),
+        undone_by: record.undone_by,
         build_kept: record.build.as_deref().is_some_and(|digest| store.build(digest).is_some()),
         kind: record.outcome,
     }
@@ -149,6 +163,10 @@ impl DeployView {
     fn result(&self) -> String {
         let restart_failed = self.restart.as_ref().is_some_and(|restart| !restart.ok);
         let check_failed = self.check.as_ref().is_some_and(|check| !check.ok);
+        // It went through, and another deploy of its group did not.
+        if let Some(id) = self.undone_by {
+            return format!("rolled back with #{id}");
+        }
         match self.kind {
             Outcome::Deployed => match self.rollback_of {
                 Some(id) => format!("deployed (rollback to #{id})"),
@@ -239,6 +257,9 @@ fn detail(view: &DeployView) -> String {
     let mut lines = vec![format!("Deploy #{} · {}: {} → {}", view.id, view.label(), view.app, view.server)];
     lines.push(format!("  When:      {} ({})", view.at, view.ago()));
     lines.push(format!("  Lands in:  {} ({})", view.path, view.dir));
+    if let Some(group) = &view.group {
+        lines.push(format!("  Group:     {group}"));
+    }
     let mut build = Vec::new();
     build.extend(view.build_type.as_ref().map(|kind| format!("the {kind} build")));
     build.extend(view.version.clone());
@@ -458,6 +479,33 @@ mod tests {
         let mut rollback = a_record(8, "/srv/site", Outcome::Deployed, Some("abc"));
         rollback.rollback_of = Some(3);
         assert_eq!(a_view(&rollback).result(), "deployed (rollback to #3)");
+        // Nothing of its own failed: the group it went out with did.
+        let mut undone = a_record(9, "/srv/site", Outcome::RolledBack, Some("abc"));
+        undone.undone_by = Some(10);
+        assert_eq!(a_view(&undone).result(), "rolled back with #10");
+    }
+
+    /// A name picks a target, an app, the target a profile names, or what
+    /// went out as one group - from the records alone.
+    #[test]
+    fn a_name_picks_its_deploys() {
+        let mut records = vec![
+            a_record(1, "/srv/site", Outcome::Deployed, None),
+            a_record(2, "/srv/site", Outcome::Deployed, None),
+            a_record(3, "/srv/api", Outcome::Deployed, None),
+        ];
+        records[1].target = Some("web-prod".into());
+        records[1].group = Some("front@prod".into());
+        records[2].app = "api".into();
+        records[2].target = Some("api-prod".into());
+        records[2].group = Some("front@prod".into());
+        let store = history::Store::at(std::env::temp_dir().join("turnout-no-such-store"));
+        let picked = |name: &str| chosen(&store, &records, Some(name), 20).iter().map(|view| view.id).collect::<Vec<_>>();
+        assert_eq!(picked("web"), [1, 2]);
+        assert_eq!(picked("web-prod"), [2]);
+        assert_eq!(picked("web@stand"), [1]);
+        assert_eq!(picked("front@prod"), [2, 3]);
+        assert!(picked("api@stand").is_empty());
     }
 
     /// One line per deploy, columns aligned, and the restart's output in the
