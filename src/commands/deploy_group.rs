@@ -335,7 +335,7 @@ enum Fate {
 enum WayBack {
     /// It runs the build of this deploy, checked file by file: that build is
     /// sent again, and what the stand wrote for itself stays (ADR 0027).
-    Build { id: u64, build: KeptBuild },
+    Build { id: u64, build: Box<KeptBuild> },
     /// What it runs is not known from the history - another machine deployed
     /// it, its build is no longer kept, somebody edited it by hand: a backup
     /// of the whole directory, by this name.
@@ -483,7 +483,7 @@ fn way_back(target: &Resolved, artifact: &Artifact, env: Option<&StandEnv>, opti
             && comes_back_whole(found, artifact, env.as_deref(), options.clear)
         {
             step.done(format!("{name} runs the build of #{id}, and goes back to it if the group fails"));
-            return Ok(WayBack::Build { id, build });
+            return Ok(WayBack::Build { id, build: Box::new(build) });
         }
     }
     step.clear();
@@ -622,7 +622,11 @@ mod tests {
         }
     }
 
-    fn outcomes(records: &[Record]) -> Vec<(u64, &str, Outcome, Option<u64>, Option<u64>)> {
+    /// A record's number, app and outcome, then what it was a rollback of and
+    /// what it was undone by.
+    type Ending<'a> = (u64, &'a str, Outcome, Option<u64>, Option<u64>);
+
+    fn outcomes(records: &[Record]) -> Vec<Ending<'_>> {
         records
             .iter()
             .map(|record| (record.id, record.app.as_str(), record.outcome, record.rollback_of, record.undone_by))
