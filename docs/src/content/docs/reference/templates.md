@@ -63,7 +63,9 @@ Template 'next': Next.js: next dev on --port, NEXT_PUBLIC_ variables, a static e
 
 The [form](/turnout/reference/app/#the-wizard) asks for the template after the project directory, with the project's match as the default and `none` last. `--template none` takes the project's scripts as they are and turnout's defaults for the rest - what `app add` did before templates.
 
+<!-- historical versions -->
 `turnout app edit NAME --template NAME` lays a template over an app that is already there - one added before v1.7.0, or one whose project moved to another framework. What the template names replaces what the app held; its other commands and settings stay; the dotenv file follows. With `--path`, the template reads the directory the app moves to.
+<!-- /historical versions -->
 
 ## A template of your own
 
