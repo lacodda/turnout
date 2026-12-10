@@ -7,6 +7,21 @@ a version cannot be published below the latest one without making `cargo
 install` and the changelog disagree about what is current. Nothing was withdrawn
 and nothing is missing - the number is simply unused.
 
+## [1.8.0] - 2026-12-10
+
+### Bug Fixes
+- Take the p521 and ecdsa that keep a P-521 key private
+
+### Documentation
+- Keep the version templates arrived in off the bump
+
+### Features
+- Name a target by its app and profile
+- Deploy a group to a profile as one
+
+### Refactoring
+- Box the build a group's stand goes back to
+
 ## [1.7.0] - 2026-12-08
 
 ### Bug Fixes
