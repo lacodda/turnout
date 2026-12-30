@@ -49,6 +49,8 @@ assets = [
     "turnout-{tag}-x86_64-unknown-linux-gnu.tar.gz",
     "turnout-{tag}-aarch64-unknown-linux-gnu.tar.gz",
     "turnout-{tag}-aarch64-apple-darwin.tar.gz",
+    # What each channel offers now: `self-update` reads it on the alpha one.
+    "channels.json",
 ]
 
 # turnout is installed from the release by tools/install.ps1 and

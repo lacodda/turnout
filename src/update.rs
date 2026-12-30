@@ -15,27 +15,83 @@
 //! The tag comes from the `/releases/latest` redirect on github.com, not from
 //! `api.github.com`: unauthenticated API calls are capped at 60 per hour per
 //! IP address, so behind shared NAT the check would fail for everyone at once.
-//! That is the same trap the installers hit in v0.4.1.
+//! That is the same trap the installers hit in v0.4.1. The alpha channel keeps
+//! to it: which early build is out is said by `channels.json`, a file on the
+//! page of the latest stable release, one address for as long as there is one.
 
 use std::io::IsTerminal;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
 
 /// Set to `0`/`false`/`no`/`off` to silence the check entirely.
 pub const ENV_DISABLE: &str = "TURNOUT_UPDATE_CHECK";
-/// Where the redirect is followed from; overridden by tests.
+/// Where the redirect is followed from, and what the list of channels is
+/// below; overridden by tests.
 pub const ENV_URL: &str = "TURNOUT_UPDATE_URL";
 
 pub(crate) const CACHE_FILE: &str = "update-check.json";
 const LATEST_URL: &str = "https://github.com/lacodda/turnout/releases/latest";
+/// The list of channels, below the page of the latest release.
+const CHANNELS: &str = "download/channels.json";
+/// Where the channel chosen on this machine is kept.
+const CHANNEL_FILE: &str = "updates.json";
 /// One check a day: new releases are rarer than commands.
 const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// The background process is not worth a long wait; it will try again tomorrow.
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Which of turnout's lines this machine is given updates from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum Channel {
+    /// Finished releases
+    #[default]
+    Stable,
+    /// Early builds of the next major version as well, whichever is newer
+    Alpha,
+}
+
+impl Channel {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Alpha => "alpha",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Chosen {
+    channel: Channel,
+}
+
+/// The channel this machine follows: the one chosen here, and where nobody
+/// chose, the one this very build came from.
+pub fn followed() -> Channel {
+    let chosen = paths::data_dir().ok().and_then(|dir| std::fs::read_to_string(dir.join(CHANNEL_FILE)).ok());
+    channel_of(chosen.as_deref(), current_version())
+}
+
+fn channel_of(chosen: Option<&str>, current: &str) -> Channel {
+    let by_build = if is_early(current) { Channel::Alpha } else { Channel::Stable };
+    chosen
+        .and_then(|text| serde_json::from_str::<Chosen>(text).ok())
+        .map_or(by_build, |chosen| chosen.channel)
+}
+
+/// Follow `channel` from now on. Works before `turnout setup` too: the file
+/// says nothing about the catalogs, and makes nobody think they are there.
+pub fn follow(channel: Channel) -> Result<()> {
+    let dir = paths::data_dir()?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let path = dir.join(CHANNEL_FILE);
+    std::fs::write(&path, serde_json::to_string_pretty(&Chosen { channel })?).with_context(|| format!("cannot write {}", path.display()))
+}
 
 /// What the last check found. `checked_at` is written even when the lookup
 /// failed, so a machine that is offline retries tomorrow rather than on every
@@ -47,6 +103,17 @@ pub struct Cache {
     /// Latest version seen upstream, without the `v` prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest: Option<String>,
+    /// The channel it is the latest of.
+    #[serde(default)]
+    pub channel: Channel,
+}
+
+impl Cache {
+    /// The cache as far as it answers for `channel`: what was found on the
+    /// other one is not news here, and it is time to look again.
+    fn answering(self, channel: Channel) -> Self {
+        if self.channel == channel { self } else { Self { channel, ..Self::default() } }
+    }
 }
 
 /// Print the hint, then refresh the cache in the background if it is stale.
@@ -58,7 +125,7 @@ pub fn hint_and_refresh() {
     if !enabled() {
         return;
     }
-    let cache = load().unwrap_or_default();
+    let cache = load().unwrap_or_default().answering(followed());
     // Only on a terminal: piped output is usually being parsed by something.
     if let Some(hint) = hint_for(&cache, current_version(), std::io::stderr().is_terminal()) {
         eprint!("{hint}");
@@ -78,34 +145,47 @@ fn hint_for(cache: &Cache, current: &str, is_terminal: bool) -> Option<String> {
         return None;
     }
     let latest = cache.latest.as_deref()?;
-    is_newer(latest, current).then(|| format!("\nturnout {latest} is available (you have {current}).\n  Update with `turnout self-update`\n"))
+    wanted(cache.channel, latest, current).then(|| format!("\nturnout {latest} is available (you have {current}).\n  Update with `turnout self-update`\n"))
 }
 
-/// Look up the latest released version, waiting for the answer.
+/// Look up the latest version `channel` gives, waiting for the answer.
 ///
 /// The background check deliberately never blocks and swallows failures;
 /// `self-update` is the opposite case - the user asked for it and is owed the
 /// reason when it does not work.
-pub fn fetch_latest_version() -> Result<String> {
+pub fn fetch_latest_version(channel: Channel) -> Result<String> {
     let url = std::env::var(ENV_URL).unwrap_or_else(|_| LATEST_URL.to_string());
-    let location = redirect_target(&url)?;
-    let tag = location.rsplit('/').next().unwrap_or_default();
-    parse_tag(tag).with_context(|| format!("{location} does not look like a release tag"))
+    match channel {
+        Channel::Stable => {
+            let location = redirect_target(&url)?;
+            let tag = location.rsplit('/').next().unwrap_or_default();
+            parse_tag(tag).with_context(|| format!("{location} does not look like a release tag"))
+        }
+        Channel::Alpha => {
+            let url = format!("{url}/{CHANNELS}");
+            let list = channel_list(&url)?;
+            newest_alpha(&list).with_context(|| format!("{url} names no version"))
+        }
+    }
 }
 
-/// Whether `candidate` is a newer release than `current`.
-pub fn is_version_newer(candidate: &str, current: &str) -> bool {
-    is_newer(candidate, current)
+/// Whether to go over to `candidate`, the newest `channel` gives: it is newer,
+/// or this is an early build on a machine that went back to the stable
+/// channel, whose newest has the lower number.
+pub fn wanted(channel: Channel, candidate: &str, current: &str) -> bool {
+    is_newer(candidate, current) || (channel == Channel::Stable && is_early(current) && parse(candidate).is_some())
 }
 
 /// Perform the lookup and write the cache. This is the body of the hidden
 /// `check-update` command the background process runs.
 pub fn check_now() -> Result<()> {
-    let latest = fetch_latest();
+    let channel = followed();
+    let latest = fetch_latest_version(channel).ok();
     // The timestamp is recorded either way - see [`Cache::checked_at`].
     let cache = Cache {
         checked_at: now_secs(),
-        latest: latest.or_else(|| load().ok().and_then(|c| c.latest)),
+        latest: latest.or_else(|| load().ok().and_then(|cache| cache.answering(channel).latest)),
+        channel,
     };
     save(&cache)
 }
@@ -152,12 +232,29 @@ fn spawn_background_check() {
     let _ = command.spawn();
 }
 
-/// The latest tag, or `None` if anything at all went wrong.
-fn fetch_latest() -> Option<String> {
-    let url = std::env::var(ENV_URL).unwrap_or_else(|_| LATEST_URL.to_string());
-    let location = redirect_target(&url).ok()?;
-    let tag = location.rsplit('/').next()?;
-    parse_tag(tag)
+/// The version the alpha channel offers, out of the list of channels. Before
+/// the first early build, and once the version it led to is out, that is the
+/// stable one.
+fn newest_alpha(list: &str) -> Option<String> {
+    let list: serde_json::Value = serde_json::from_str(list).ok()?;
+    let version = |channel: &str| list["channels"][channel]["version"].as_str().and_then(parse);
+    version("alpha").max(version("stable")).map(|version| version.to_string())
+}
+
+/// The list of channels: GitHub answers with where the file is, and that with
+/// the file.
+fn channel_list(url: &str) -> Result<String> {
+    crate::utils::run_blocking(async {
+        let client = reqwest::Client::builder()
+            .timeout(TIMEOUT)
+            .user_agent(concat!("turnout/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        let response = client.get(url).send().await.context("cannot reach github.com")?;
+        if !response.status().is_success() {
+            bail!("{url} returned {}", response.status());
+        }
+        response.text().await.context("the answer was interrupted")
+    })
 }
 
 /// Ask for `/releases/latest` without following the redirect and read the tag
@@ -180,44 +277,26 @@ fn redirect_target(url: &str) -> Result<String> {
 /// `v0.4.1` -> `0.4.1`; anything that is not a version tag is rejected so a
 /// redirect to a login page never becomes a "new version".
 fn parse_tag(tag: &str) -> Option<String> {
-    let version = tag.strip_prefix('v')?;
-    let mut parts = version.split('.');
-    let mut numbers = 0;
-    for part in parts.by_ref().take(3) {
-        // Trailing pre-release markers (`1-rc.1`) keep the tag usable.
-        let digits = part.split(['-', '+']).next().unwrap_or_default();
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        numbers += 1;
-    }
-    (numbers == 3).then(|| version.to_string())
+    parse(tag.strip_prefix('v')?).map(|version| version.to_string())
+}
+
+fn parse(version: &str) -> Option<Version> {
+    Version::parse(version).ok()
 }
 
 fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Compare `major.minor.patch` numerically. A version carrying a pre-release
-/// suffix loses to the same numbers without one, per semver.
+/// Whether `candidate` comes after `current`: `2.0.0` after `2.0.0-alpha.10`,
+/// that after `2.0.0-alpha.9`, and all of them after every `1.x`.
 fn is_newer(candidate: &str, current: &str) -> bool {
-    match (parse_semver(candidate), parse_semver(current)) {
-        (Some(candidate), Some(current)) => candidate > current,
-        _ => false,
-    }
+    parse(candidate).zip(parse(current)).is_some_and(|(candidate, current)| candidate > current)
 }
 
-/// `(major, minor, patch, is_final)` - the flag makes `1.0.0` sort above `1.0.0-rc.1`.
-fn parse_semver(version: &str) -> Option<(u64, u64, u64, bool)> {
-    let core = version.split(['-', '+']).next()?;
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((major, minor, patch, !version.contains('-')))
+/// Whether `version` is an early build: `2.0.0-alpha.3`.
+fn is_early(version: &str) -> bool {
+    parse(version).is_some_and(|version| !version.pre.is_empty())
 }
 
 fn cache_path() -> Result<std::path::PathBuf> {
@@ -284,10 +363,70 @@ mod tests {
         assert!(is_newer("0.4.10", "0.4.9"));
     }
 
+    /// Early builds stand between two majors, in their own order - by number,
+    /// so the tenth is after the ninth.
     #[test]
-    fn a_release_beats_its_own_prerelease() {
-        assert!(is_newer("1.0.0", "1.0.0-rc.1"));
-        assert!(!is_newer("1.0.0-rc.1", "1.0.0"));
+    fn early_builds_stand_between_two_majors() {
+        let order = ["1.99.0", "2.0.0-alpha.1", "2.0.0-alpha.9", "2.0.0-alpha.10", "2.0.0", "2.0.1"];
+        for pair in order.windows(2) {
+            assert!(is_newer(pair[1], pair[0]), "{pair:?}");
+            assert!(!is_newer(pair[0], pair[1]), "{pair:?}");
+        }
+    }
+
+    /// The list furca puts on the page of the latest stable release. The alpha
+    /// channel gives the newest of both lines, whichever of them it is.
+    #[test]
+    fn the_alpha_channel_gives_the_newest_of_both_lines() {
+        let list = |stable: Option<&str>, alpha: Option<&str>| {
+            let entry = |version: &str| serde_json::json!({ "version": version, "tag": format!("v{version}") });
+            let mut channels = serde_json::Map::new();
+            channels.extend(stable.map(|version| ("stable".to_string(), entry(version))));
+            channels.extend(alpha.map(|version| ("alpha".to_string(), entry(version))));
+            serde_json::json!({ "format": 1, "project": "turnout", "channels": channels }).to_string()
+        };
+        assert_eq!(newest_alpha(&list(Some("1.9.0"), Some("2.0.0-alpha.3"))).as_deref(), Some("2.0.0-alpha.3"));
+        assert_eq!(newest_alpha(&list(Some("2.0.0"), Some("2.0.0-alpha.9"))).as_deref(), Some("2.0.0"));
+        assert_eq!(newest_alpha(&list(Some("1.9.0"), None)).as_deref(), Some("1.9.0"));
+        assert_eq!(newest_alpha(&list(None, None)), None);
+        assert_eq!(newest_alpha("<html>Not Found</html>"), None);
+    }
+
+    /// Only whoever asked for early builds hears of one, and an early build
+    /// goes on with them unless it was told otherwise.
+    #[test]
+    fn a_machine_follows_what_was_chosen_on_it() {
+        assert_eq!(channel_of(None, "1.9.0"), Channel::Stable);
+        assert_eq!(channel_of(None, "2.0.0-alpha.1"), Channel::Alpha);
+        assert_eq!(channel_of(Some(r#"{"channel":"alpha"}"#), "1.9.0"), Channel::Alpha);
+        assert_eq!(channel_of(Some(r#"{"channel":"stable"}"#), "2.0.0-alpha.1"), Channel::Stable);
+        assert_eq!(channel_of(Some("not json"), "1.9.0"), Channel::Stable);
+    }
+
+    /// Going back to the stable channel means going back to its newest, which
+    /// has the lower number; on the stable line a lower number is never news.
+    #[test]
+    fn leaving_the_alpha_leads_back_to_the_stable_release() {
+        assert!(wanted(Channel::Stable, "1.9.0", "2.0.0-alpha.3"));
+        assert!(!wanted(Channel::Alpha, "1.9.0", "2.0.0-alpha.3"));
+        assert!(!wanted(Channel::Stable, "1.8.0", "1.9.0"));
+        assert!(!wanted(Channel::Stable, "garbage", "2.0.0-alpha.3"));
+    }
+
+    /// What the daily check found on one channel is not said on the other.
+    #[test]
+    fn the_cache_answers_only_for_its_channel() {
+        let found = Cache {
+            channel: Channel::Alpha,
+            ..cache_with("2.0.0-alpha.1")
+        };
+        assert!(hint_for(&found, "1.9.0", true).is_some());
+        let found = found.answering(Channel::Stable);
+        assert!(hint_for(&found, "1.9.0", true).is_none());
+        assert!(is_stale(&found), "the other channel was never asked");
+        // A cache from before there were channels is the stable one's.
+        let old: Cache = serde_json::from_str(r#"{"checked_at":5,"latest":"1.9.1"}"#).unwrap();
+        assert_eq!(old.answering(Channel::Stable).latest.as_deref(), Some("1.9.1"));
     }
 
     /// Garbage on either side means "say nothing" rather than a wrong hint.
@@ -302,6 +441,7 @@ mod tests {
         Cache {
             checked_at: now_secs(),
             latest: Some(latest.to_string()),
+            channel: Channel::Stable,
         }
     }
 
@@ -331,12 +471,12 @@ mod tests {
     fn staleness_follows_the_interval() {
         let fresh = Cache {
             checked_at: now_secs(),
-            latest: None,
+            ..Cache::default()
         };
         assert!(!is_stale(&fresh));
         let old = Cache {
             checked_at: now_secs() - INTERVAL.as_secs() - 1,
-            latest: None,
+            ..Cache::default()
         };
         assert!(is_stale(&old));
         // A cache that was never written must trigger the first check.

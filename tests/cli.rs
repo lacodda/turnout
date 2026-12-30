@@ -3283,6 +3283,84 @@ fn a_failed_update_lookup_is_recorded_without_a_version() {
     assert!(!cache.contains("latest"), "an unreachable host must not yield a version: {cache}");
 }
 
+/// GitHub's release pages as an update asks for them: the page of the latest
+/// release leads to `v<stable>`, and below it lies the list of channels.
+fn spawn_releases(stable: &str, alpha: &str) -> String {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/releases", listener.local_addr().unwrap());
+    let page = format!("{base}/tag/v{stable}");
+    let list = serde_json::json!({
+        "format": 1,
+        "project": "turnout",
+        "channels": { "stable": { "version": stable }, "alpha": { "version": alpha } },
+    })
+    .to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+            let asked = lines.next().and_then(Result::ok).unwrap_or_default();
+            // To the end of the request: a socket closed with bytes unread is
+            // reset, and takes the answer with it.
+            while lines.next().and_then(Result::ok).is_some_and(|line| !line.is_empty()) {}
+            let answer = match asked.split(' ').nth(1) {
+                Some("/releases/latest") => format!("HTTP/1.1 302 Found\r\nLocation: {page}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                Some("/releases/latest/download/channels.json") => {
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{list}", list.len())
+                }
+                _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+            };
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    format!("{base}/latest")
+}
+
+/// The alpha channel is chosen once and followed from then on - by the update
+/// and by the daily check - and nobody who did not choose it hears of an
+/// early build.
+#[test]
+fn early_builds_are_offered_only_on_the_alpha_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    turnout(dir.path()).args(["setup", "--yes"]).assert().success();
+    let current = env!("CARGO_PKG_VERSION");
+    let releases = spawn_releases(current, "99.0.0-alpha.2");
+    let update = |args: &[&str]| {
+        let output = turnout(dir.path())
+            .env("TURNOUT_UPDATE_URL", &releases)
+            .args(["self-update", "--force"])
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let checked = || {
+        with_update_check(dir.path())
+            .env("TURNOUT_UPDATE_URL", &releases)
+            .arg("check-update")
+            .assert()
+            .success();
+        std::fs::read_to_string(dir.path().join("update-check.json")).unwrap()
+    };
+
+    let said = update(&[]);
+    assert!(said.contains(&format!("turnout {current} is already the latest release.")), "{said}");
+    assert!(!checked().contains("99.0.0"), "an early build reached the stable channel");
+
+    // Without a terminal and without --yes nothing is replaced: it is offered.
+    let said = update(&["--channel", "alpha"]);
+    assert!(said.contains("follows the alpha channel"), "{said}");
+    assert!(said.contains(&format!("turnout 99.0.0-alpha.2 is available (you have {current}).")), "{said}");
+    let said = update(&[]);
+    assert!(said.contains("99.0.0-alpha.2 is available"), "the channel was not kept: {said}");
+    assert!(checked().contains("99.0.0-alpha.2"));
+
+    let said = update(&["--channel", "stable"]);
+    assert!(said.contains(&format!("turnout {current} is already the latest release.")), "{said}");
+    assert!(!checked().contains("99.0.0"), "what the other channel found stayed in the cache");
+}
+
 /// A newer version in the cache must never reach piped output: scripts read
 /// stdout, and a version notice in the middle of it is noise.
 #[test]
@@ -6256,7 +6334,7 @@ fn a_watch_deploys_each_change_and_says_how_it_went() {
     let sent = toasts_eventually(dir.path(), 1);
     assert_eq!(sent[0]["title"], "myapp was not deployed to stand", "{sent:#?}");
     assert!(sent[0]["note"].as_str().unwrap().contains("turnout logs myapp watch"), "{sent:#?}");
-    assert_eq!(sent[0]["failure"], true);
+    assert_eq!(sent[0]["stay"], "long");
     eventually(10, "the failure in ps", || {
         let ps = stdout_of(dir.path(), &["ps"]);
         if ps.contains("! the last deploy failed:") { Ok(()) } else { Err(ps) }

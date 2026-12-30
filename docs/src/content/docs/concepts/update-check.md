@@ -12,6 +12,8 @@ turnout 0.10.4 is available (you have 0.10.3).
 ```
 <!-- /historical versions -->
 
+On the [alpha channel](/turnout/reference/self-update/#channels) the early builds of the next major version count too; on the stable one they are never mentioned.
+
 That is the whole feature. It never interrupts, never prompts, and never changes what a command does. Acting on it is [`turnout self-update`](/turnout/reference/self-update/).
 
 ## It does not slow anything down
@@ -39,6 +41,6 @@ Nothing is then looked up, cached or printed. The check also switches itself off
 
 ## Where the version comes from
 
-The tag is read from the `Location` header of the `/releases/latest` redirect on github.com - not from `api.github.com`, whose unauthenticated calls are capped at 60 per hour **per IP address**. Behind a shared address that cap is reached by other people, and a check that fails for everyone at once is worse than no check. A redirect that does not end in a version tag is ignored rather than reported as a release.
+The tag is read from the `Location` header of the `/releases/latest` redirect on github.com - not from `api.github.com`, whose unauthenticated calls are capped at 60 per hour **per IP address**. Behind a shared address that cap is reached by other people, and a check that fails for everyone at once is worse than no check. A redirect that does not end in a version tag is ignored rather than reported as a release. An early build is never "the latest" to GitHub, so on the alpha channel the version is read from `channels.json`, a small file on the page of the latest stable release.
 
 Nothing is sent along with the request beyond a `turnout/<version>` user agent: no identifiers, no telemetry, no record of which apps or servers you have.

@@ -23,31 +23,49 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::progress::Step;
-use crate::update;
+use crate::update::{self, Channel};
 
 /// Suffix given to the outgoing binary before the new one takes its place.
 const BACKUP_SUFFIX: &str = ".old";
 
-pub fn run(assume_yes: bool, force: bool) -> Result<()> {
+pub fn run(channel: Option<Channel>, assume_yes: bool, force: bool) -> Result<()> {
+    if let Some(channel) = channel {
+        update::follow(channel)?;
+        println!("turnout follows the {} channel on this machine from now on.", channel.word());
+    }
+    let channel = update::followed();
     let exe = std::env::current_exe().context("cannot locate the running turnout binary")?;
     let exe = dunce::canonicalize(&exe).unwrap_or(exe);
 
-    if !force && let Some(installation) = Installation::detect(&exe) {
+    let installation = Installation::detect(&exe).filter(|_| !force);
+    // What the package manager calls the latest is the latest stable release,
+    // and it finds that one itself; an early build has to be named to it.
+    if let Some(installation) = &installation
+        && channel == Channel::Stable
+    {
         println!("{}", installation.explain());
         return Ok(());
     }
 
     let step = Step::start("Looking up the latest release ...".to_string());
-    let latest = update::fetch_latest_version()?;
+    let latest = update::fetch_latest_version(channel);
     let current = env!("CARGO_PKG_VERSION");
     step.clear();
+    let latest = latest?;
 
-    if !update::is_version_newer(&latest, current) {
-        println!("turnout {current} is already the latest release.");
+    if !update::wanted(channel, &latest, current) {
+        match channel {
+            Channel::Stable => println!("turnout {current} is already the latest release."),
+            Channel::Alpha => println!("turnout {current} is already the latest on the alpha channel."),
+        }
         return Ok(());
     }
 
     println!("turnout {latest} is available (you have {current}).");
+    if let Some(installation) = installation {
+        println!("{}", installation.explain_early(&latest));
+        return Ok(());
+    }
     println!("It will replace {}", exe.display());
     if !crate::pick::confirm_destructive("Update now?".to_string(), assume_yes)? {
         println!("Nothing was changed.");
@@ -141,6 +159,25 @@ impl Installation {
     }
 }
 
+impl Installation {
+    /// How to get `version` of the alpha channel here.
+    ///
+    /// Asked by its number: to a package manager "the latest" is the latest
+    /// stable release. Homebrew and Scoop carry nothing else.
+    fn explain_early(&self, version: &str) -> String {
+        match self {
+            Self::Cargo => format!("turnout was installed with cargo. Update it with:\n  cargo install turnout --version {version} --force"),
+            Self::Npm => format!("turnout was installed from npm. Update it with:\n  npm install -g turnout-cli@{version}"),
+            Self::Homebrew | Self::Scoop | Self::SystemPackage(_) => {
+                "It comes with the release archives, and your package manager carries stable releases only.\n\
+                 Install it beside with:\n  cargo install turnout --version "
+                    .to_string()
+                    + version
+            }
+        }
+    }
+}
+
 fn cargo_home_bin() -> Option<PathBuf> {
     std::env::var_os("CARGO_HOME").map(|home| PathBuf::from(home).join("bin"))
 }
@@ -204,6 +241,9 @@ impl Asset {
                 .timeout(std::time::Duration::from_secs(300))
                 .build()?;
             let response = client.get(&url).send().await.with_context(|| format!("cannot download {url}"))?;
+            if response.status() == reqwest::StatusCode::NOT_FOUND {
+                bail!("turnout {} has no build for this machine ({}): {url} is not there", self.tag, self.target);
+            }
             if !response.status().is_success() {
                 bail!("{url} returned {}", response.status());
             }
@@ -391,6 +431,21 @@ mod tests {
                 .explain()
                 .contains("/usr/bin/turnout")
         );
+    }
+
+    /// An early build is asked for by its number: "the latest" of a package
+    /// manager is the stable release this machine already has.
+    #[test]
+    fn an_early_build_is_named_to_the_package_manager() {
+        let early = "2.0.0-alpha.3";
+        for installation in [Installation::Cargo, Installation::Npm, Installation::Homebrew, Installation::Scoop] {
+            let said = installation.explain_early(early);
+            assert!(said.contains(early), "{said}");
+            assert!(
+                !said.contains("@latest") && !said.contains("brew upgrade") && !said.contains("scoop update"),
+                "{said}"
+            );
+        }
     }
 
     /// The asset name must match what the release workflow uploads, or every

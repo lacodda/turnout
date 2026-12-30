@@ -500,6 +500,9 @@ pub enum Command {
     Mcp,
     /// Update turnout itself to the latest release
     SelfUpdate {
+        /// Follow another channel from now on: stable, or alpha for the early builds of the next major version as well
+        #[arg(short, long)]
+        channel: Option<crate::update::Channel>,
         /// Skip the confirmation prompt
         #[arg(short = 'y', long = "yes")]
         assume_yes: bool,

@@ -19,10 +19,26 @@ Updated to turnout 1.8.0
 
 | Flag | Short | Effect |
 | --- | --- | --- |
+| `--channel stable\|alpha` | `-c` | Follow another [channel](#channels) from now on |
 | `--yes` | `-y` | Skip the confirmation prompt |
 | `--force` | `-f` | Replace the binary even when a package manager owns it |
 
 It exits without doing anything when you are already on the latest release.
+
+## Channels
+
+The next major version is built beside the stable one, and its early builds - `2.0.0-alpha.1` and on - go out as they are ready. Nobody is moved to them: a machine hears of an early build only after it was asked to.
+
+```bash
+turnout self-update --channel alpha    # early builds as well, from now on
+turnout self-update --channel stable   # finished releases again
+```
+
+The choice is kept in the data directory, and the plain `self-update` and [the daily check](/turnout/concepts/update-check/) follow it. On the alpha channel you get whichever is newer, so a fix to the stable version reaches you too, and so does the major version itself once it is out.
+
+Going back to `stable` offers its latest release, though its number is lower than that of the early build you have. If the early build changed the shape of your settings, the older turnout says so instead of reading them: keep the [safety copy](/turnout/concepts/settings-migration/) until you are sure.
+
+cargo and npm install an early build when it is named by its number, and the command says it. Homebrew, Scoop and system packages carry stable releases only.
 
 ## Installations it does not touch
 
@@ -80,6 +96,6 @@ One consequence worth knowing: while the old image is still executing, its `.old
 
 ## Where the release comes from
 
-The tag is read from the `/releases/latest` redirect on github.com and the matching archive is downloaded from that release - the same source the installers use, and deliberately not `api.github.com`, whose unauthenticated rate limit is shared by everyone behind your IP address. See [the update check](/turnout/concepts/update-check/) for the rest of that reasoning.
+The tag is read from the `/releases/latest` redirect on github.com - on the alpha channel, from `channels.json` on that same page - and the matching archive is downloaded from its release: the same source the installers use, and deliberately not `api.github.com`, whose unauthenticated rate limit is shared by everyone behind your IP address. See [the update check](/turnout/concepts/update-check/) for the rest of that reasoning.
 
 Prebuilt binaries exist for x86-64 Windows, x86-64 and arm64 Linux, and Apple Silicon macOS. On any other platform the command says so and points at `cargo install turnout --force`.

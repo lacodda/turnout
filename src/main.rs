@@ -279,7 +279,7 @@ fn main() {
         cli::Command::Import { file, force } => commands::transfer::import(file, force),
         cli::Command::Report { copy, format } => commands::report::run(copy, format),
         cli::Command::Mcp => mcp::serve(),
-        cli::Command::SelfUpdate { assume_yes, force } => commands::self_update::run(assume_yes, force),
+        cli::Command::SelfUpdate { channel, assume_yes, force } => commands::self_update::run(channel, assume_yes, force),
         cli::Command::CheckUpdate => update::check_now(),
     };
     // Whatever the command did to the terminal - a spinner mid-error, a
