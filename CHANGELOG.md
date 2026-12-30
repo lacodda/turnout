@@ -7,6 +7,32 @@ a version cannot be published below the latest one without making `cargo
 install` and the changelog disagree about what is current. Nothing was withdrawn
 and nothing is missing - the number is simply unused.
 
+## [1.9.0] - 2026-12-30
+
+### Bug Fixes
+- Keep a report out of the thread that made it
+- Read a dev server's port from the server itself
+
+### CI
+- Skip winget until the package is in winget-pkgs, pin the action
+
+### Documentation
+- Name both scopes of the winget token and when the job passes
+- Name the group and path commands on the front pages
+
+### Features
+- Follow an alpha channel when asked to
+- Take a group back as one
+- Start the dev servers of a group with one command
+- Send one path of an app to another stand
+- Say where an app's variables and the stand disagree
+
+### Refactoring
+- Send notifications through lacodda-toast
+
+### Testing
+- Carry the gateway's version through the round trip
+
 ## [1.8.0] - 2026-12-10
 
 ### Bug Fixes
