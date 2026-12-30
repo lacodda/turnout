@@ -2928,6 +2928,26 @@ fn group_use_binds_all_members() {
         .stdout(predicate::str::contains("web -> staging"));
 }
 
+/// A group goes back by the name it went out as; what cannot be found is
+/// said, and a target's rollback pointed at a group names the command for it.
+#[test]
+fn a_group_is_taken_back_by_the_name_it_went_out_as() {
+    let (dir, project) = workspace();
+    turnout(dir.path()).args(["app", "add", "web", "--path"]).arg(&project).assert().success();
+    turnout(dir.path()).args(["group", "add", "front", "--app", "web"]).assert().success();
+    let refused = |args: &[&str], why: &str| {
+        turnout(dir.path())
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(why.to_string()));
+    };
+    refused(&["rollback", "--group", "front"], "front@PROFILE");
+    refused(&["rollback", "--group", "front@stage"], "no deploy of front@stage as a group is recorded");
+    refused(&["rollback", "front@stage"], "turnout rollback --group front@stage");
+    refused(&["rollback", "web", "--group", "front@stage"], "cannot be used with");
+}
+
 #[test]
 fn group_names_cannot_clash_with_apps() {
     let (dir, project) = workspace();

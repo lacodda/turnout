@@ -452,13 +452,16 @@ pub enum Command {
         #[command(flatten)]
         format: Format,
     },
-    /// Put a stand back on the build of an earlier deploy - the one before what it runs, or the one named
+    /// Put a stand, or a whole group of them, back on the build of an earlier deploy - the one before what it runs, or the one named
     Rollback {
         /// Target name, or an app name to use its target on the bound server; with --to, the deploy names it
         target: Option<String>,
         /// The deploy whose build to send again, as `turnout history` numbers it
         #[arg(long, value_name = "DEPLOY")]
         to: Option<String>,
+        /// Take a group back as one: every stand its last deploy went to, or got to before it was stopped
+        #[arg(long, value_name = "GROUP@PROFILE", conflicts_with_all = ["target", "to"])]
+        group: Option<String>,
     },
     /// Print a shell completion script (source it from your shell profile)
     Completions {

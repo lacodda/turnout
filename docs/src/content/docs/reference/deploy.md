@@ -92,6 +92,8 @@ error: the health check failed: ... - rolled back to 20261013-101500.tar.gz: the
 
 Every deploy that reaches the server is recorded on this machine: when, which target, the [build type](#build-types) it shipped, the project's version and git commit (and whether the working tree matched it), the size, how long the server's part took, how it ended, what the restart printed and what the check answered. A deploy that dies in the build is not - nothing reached a stand.
 
+The record is there from the first write on, not only at the end: a deploy that was stopped half-way - Ctrl+C, a machine that went down - stays in the history as `stopped part-way`, and a [rollback](/turnout/reference/rollback/) knows what the stand ran before it.
+
 The build itself is kept beside the record when the deploy left files on the server - the archive that went out, named by its SHA-256, so two targets of one build share it. The last 10 deploys to each stand keep theirs; that is how far back [`turnout rollback`](/turnout/reference/rollback/) can go.
 
 ```bash

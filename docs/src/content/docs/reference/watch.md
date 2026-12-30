@@ -70,7 +70,7 @@ myapp watch   running  30412  -     1h 12m  -
 
 ## In the foreground
 
-`--foreground` keeps the watch in the terminal, its deploys printed as they happen, until Ctrl+C. A deploy under way when Ctrl+C comes is finished first: a stand left with half a build is worse than a watch that ends a few seconds late. `stop` ends a background watch at once, even mid-deploy: a deploy cut short that way goes unrecorded and may leave part of a build on the stand - the next deploy, or the next watch, sends what is missing.
+`--foreground` keeps the watch in the terminal, its deploys printed as they happen, until Ctrl+C. A deploy under way when Ctrl+C comes is finished first: a stand left with half a build is worse than a watch that ends a few seconds late. `stop` ends a background watch at once, even mid-deploy: a deploy cut short that way may leave part of a build on the stand, and the [history](/turnout/reference/history/) says `stopped part-way` - the next deploy, or the next watch, sends what is missing.
 
 ## Examples
 

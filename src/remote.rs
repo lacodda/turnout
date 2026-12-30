@@ -12,6 +12,7 @@ use crate::store;
 /// The four parts became free-standing entities in v0.9.0 and gained a name in
 /// v0.11.0: a [`crate::model::Target`] *is* this tuple, and `target` below says
 /// which one it came from when it came from one at all.
+#[derive(Clone)]
 pub struct Resolved {
     pub app: App,
     pub server: Server,
@@ -202,7 +203,7 @@ pub fn by_profile(targets: &[Target], name: &str) -> Result<Option<String>> {
     }
     if !store::load_apps()?.iter().any(|known| known.name == app) {
         if store::load_groups()?.iter().any(|group| group.name == app) {
-            bail!("'{app}' is a group, not an app - deploy it as one with `turnout deploy --group {name}`");
+            bail!("'{app}' is a group, not an app - `turnout deploy --group {name}` sends it as one, `turnout rollback --group {name}` takes it back");
         }
         bail!("no app named '{app}' - '{name}' names its target '{wanted}', see `turnout target list`");
     }

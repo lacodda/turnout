@@ -1,6 +1,6 @@
 ---
 title: "group"
-description: App groups - switch a whole contour with one command, and deploy it as one.
+description: App groups - switch a whole contour with one command, deploy it as one, and take it back as one.
 sidebar:
   order: 6.5
 ---

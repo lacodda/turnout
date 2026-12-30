@@ -414,6 +414,9 @@ pub struct Shipment<'a> {
     pub rollback_of: Option<u64>,
     /// The group this goes out with, as `GROUP@PROFILE`.
     pub group: Option<String>,
+    /// The run of that group: the number of its first deploy, `None` for the
+    /// first one itself. On a rollback, the run it takes back.
+    pub run: Option<u64>,
 }
 
 impl<'a> Shipment<'a> {
@@ -425,6 +428,7 @@ impl<'a> Shipment<'a> {
             remove: Vec::new(),
             rollback_of: None,
             group: None,
+            run: None,
         }
     }
 }
@@ -439,18 +443,32 @@ pub struct After {
 
 /// What the server's part of a deploy did, as far as it got: what the error
 /// explains and the record keeps.
-struct Report {
+struct Report<'a> {
     reached: Reached,
     restart: Option<history::Restart>,
     check: Option<history::Check>,
+    /// What to do the moment writing to the stand begins, before the first
+    /// byte of it.
+    begin: Option<Box<dyn FnOnce() + 'a>>,
 }
 
-impl Default for Report {
+impl Default for Report<'_> {
     fn default() -> Self {
         Self {
             reached: Reached::BeforeUpload,
             restart: None,
             check: None,
+            begin: None,
+        }
+    }
+}
+
+impl Report<'_> {
+    /// The next thing the deploy does changes what the stand serves.
+    fn writing(&mut self) {
+        self.reached = Reached::Writing;
+        if let Some(begin) = self.begin.take() {
+            begin();
         }
     }
 }
@@ -519,7 +537,20 @@ pub fn ship(target: &Resolved, shipment: &Shipment, options: &Options, means: &M
     let connect = || (means.connect)(target);
     let at = crate::output::iso8601(SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_secs()).unwrap_or(0));
     let clock = Instant::now();
-    let mut report = Report::default();
+    let entry = Entry {
+        store: means.store,
+        target,
+        shipment,
+        held: options.held.clone(),
+        at,
+    };
+    let begun = std::cell::Cell::new(None);
+    let mut report = Report {
+        // In the history from here on, not only once it is over: Ctrl+C has
+        // no "after", and a stand left half-way has to be known for one.
+        begin: Some(Box::new(|| begun.set(entry.begin().ok()))),
+        ..Report::default()
+    };
     let result = deploy_over_ssh(target, shipment, options, &mut report, &connect);
     let outcome = match (&result, report.reached) {
         (Ok(_), _) => Outcome::Deployed,
@@ -527,7 +558,7 @@ pub fn ship(target: &Resolved, shipment: &Shipment, options: &Options, means: &M
         (Err(_), Reached::Writing | Reached::Uploaded) => Outcome::Partial,
         (Err(_), Reached::BeforeUpload) => Outcome::Failed,
     };
-    let id = keep_record(means.store, target, shipment, &report, outcome, at, clock.elapsed(), result.as_ref().err());
+    let id = entry.finish(begun.take(), &report, outcome, clock.elapsed(), result.as_ref().err());
     let number = id.map(|id| format!(" #{id}")).unwrap_or_default();
     let result = match result {
         Ok(files) => {
@@ -589,34 +620,79 @@ fn put_back_over_ssh(target: &Resolved, backup: &str, means: &Means, reached: &m
     Ok(after)
 }
 
-/// Write the deploy's record, and keep its build when it left files on the
-/// stand - what a later rollback sends again. Returns its number.
+/// A deploy's place in the history: begun when writing to the stand begins,
+/// finished when it is known how that went.
 ///
-/// Best-effort: the deploy happened either way, and a record that could not
-/// be written must not turn a deploy that went out into an error.
-#[allow(clippy::too_many_arguments)]
-fn keep_record(
-    store: &history::Store,
-    target: &Resolved,
-    shipment: &Shipment,
-    report: &Report,
-    outcome: Outcome,
+/// Best-effort throughout: the deploy happens either way, and a record that
+/// could not be written must not turn a deploy that went out into an error.
+struct Entry<'a> {
+    store: &'a history::Store,
+    target: &'a Resolved,
+    shipment: &'a Shipment<'a>,
+    /// The backup taken for its group, which the stand goes back to if the
+    /// group is stopped before it is through.
+    held: Option<String>,
     at: String,
-    took: Duration,
-    error: Option<&anyhow::Error>,
-) -> Option<u64> {
-    let attempt = || -> Result<u64> {
+}
+
+impl Entry<'_> {
+    /// Write the record a deploy that is stopped here leaves behind, with its
+    /// build: that is what tells a later rollback which files arrived.
+    fn begin(&self) -> Result<history::Record> {
+        let mut record = self.record(Outcome::Begun)?;
+        self.store.add(&mut record)?;
+        Ok(record)
+    }
+
+    /// Say how it ended - over the record begun for it, or in one of its own
+    /// when nothing was written. Returns its number.
+    fn finish(&self, begun: Option<history::Record>, report: &Report, outcome: Outcome, took: Duration, error: Option<&anyhow::Error>) -> Option<u64> {
+        let attempt = || -> Result<u64> {
+            let mut record = self.record(outcome)?;
+            record.millis = took.as_millis() as u64;
+            record.error = error.map(|err| history::brief(&format!("{err:#}")));
+            record.restart = report.restart.clone();
+            record.check = report.check.clone();
+            match &begun {
+                Some(begun) => {
+                    (record.id, record.run) = (begun.id, begun.run);
+                    self.store.amend(&record)?;
+                }
+                None => {
+                    self.store.add(&mut record)?;
+                }
+            }
+            // Housekeeping, so it may fail quietly: an extra build on disk until
+            // the next deploy tidies up is no reason to warn about this one.
+            if let Ok(records) = self.store.all() {
+                let _ = self.store.prune_builds(&records);
+            }
+            Ok(record.id)
+        };
+        match attempt() {
+            Ok(id) => Some(id),
+            Err(err) => {
+                progress::warn(&format!("this deploy was not recorded in the history: {err:#}"));
+                None
+            }
+        }
+    }
+
+    /// The record as far as it is known before the end. The build is kept
+    /// when it left files on the stand - what a later rollback sends again.
+    fn record(&self, outcome: Outcome) -> Result<history::Record> {
+        let (target, shipment) = (self.target, self.shipment);
         let artifact = shipment.artifact;
         let build = if outcome.wrote() {
             let digest = artifact.digest()?.to_string();
-            store.keep_build(&digest, artifact.archive()?)?;
+            self.store.keep_build(&digest, artifact.archive()?)?;
             Some(digest)
         } else {
             None
         };
-        let mut record = history::Record {
+        Ok(history::Record {
             id: 0,
-            at,
+            at: self.at.clone(),
             app: target.app.name.clone(),
             target: target.target.clone(),
             server: target.server.name.clone(),
@@ -625,33 +701,23 @@ fn keep_record(
             dir: target.path.dir.clone(),
             files: artifact.plan.files,
             bytes: artifact.plan.bytes,
-            millis: took.as_millis() as u64,
+            millis: 0,
             outcome,
-            error: error.map(|err| history::brief(&format!("{err:#}"))),
+            error: None,
             version: artifact.source.version.clone(),
             commit: artifact.source.commit.clone(),
             build_type: artifact.build_type.clone(),
-            restart: report.restart.clone(),
-            check: report.check.clone(),
+            restart: None,
+            check: None,
             build,
             rollback_of: shipment.rollback_of,
             group: shipment.group.clone(),
             undone_by: None,
-        };
-        let id = store.add(&mut record)?;
-        // Housekeeping, so it may fail quietly: an extra build on disk until
-        // the next deploy tidies up is no reason to warn about this one.
-        if let Ok(records) = store.all() {
-            let _ = store.prune_builds(&records);
-        }
-        Ok(id)
-    };
-    match attempt() {
-        Ok(id) => Some(id),
-        Err(err) => {
-            progress::warn(&format!("this deploy was not recorded in the history: {err:#}"));
-            None
-        }
+            run: shipment.run,
+            held: self.held.clone(),
+            put_back: None,
+            maker: Some(history::Maker::this()),
+        })
     }
 }
 
@@ -837,7 +903,7 @@ fn deploy_over_ssh(target: &Resolved, shipment: &Shipment, options: &Options, re
         crate::commands::backup::keep_only(&session, dialect, target);
     }
 
-    let files = match write_build(&session, dialect, shipment, path, options, &mut report.reached) {
+    let files = match write_build(&session, dialect, shipment, path, options, report) {
         Ok(files) => files,
         Err(err) => {
             // A write the network tore leaves a session that can do nothing
@@ -950,13 +1016,13 @@ fn refresh(session: &mut Session, connect: &dyn Fn() -> Result<Session>) {
 /// the newer builds added: every write a deploy makes to the stand. Returns
 /// how many files the build has, all of which the stand now holds.
 ///
-/// `reached` moves to [`Reached::Writing`] *before* the first of them, not
+/// `report` moves to [`Reached::Writing`] *before* the first of them, not
 /// after the last. Up to v0.26 it moved once the upload had returned, so an
 /// upload that died half-way - `tar` on a full disk, SFTP dropped after half
 /// the files - was recorded as having written nothing: no rollback ran
 /// although a backup had just been taken for one, and the history passed the
 /// deploy over while its files were on the stand.
-fn write_build(session: &Session, dialect: Dialect, shipment: &Shipment, path: &crate::model::Path, options: &Options, reached: &mut Reached) -> Result<u64> {
+fn write_build(session: &Session, dialect: Dialect, shipment: &Shipment, path: &crate::model::Path, options: &Options, report: &mut Report) -> Result<u64> {
     let artifact = shipment.artifact;
     let mut kept_mode = None;
     let load = match compare_with_stand(session, dialect, &path.dir, &artifact.plan, options.clear) {
@@ -967,7 +1033,7 @@ fn write_build(session: &Session, dialect: Dialect, shipment: &Shipment, path: &
                 // gave it.
                 let env = shipment.env.as_ref().and_then(|env| beneath(&path.dir, &env.file));
                 let extra: Vec<&str> = diff.extra.iter().map(String::as_str).filter(|file| Some(*file) != env.as_deref()).collect();
-                remove_extra(session, dialect, &path.dir, &artifact.plan, &extra, reached)?;
+                remove_extra(session, dialect, &path.dir, &artifact.plan, &extra, report)?;
             }
             let send: std::collections::BTreeSet<&str> = diff.added.iter().chain(&diff.updated).map(String::as_str).collect();
             Load::Part(artifact.plan.only(&send))
@@ -986,7 +1052,7 @@ fn write_build(session: &Session, dialect: Dialect, shipment: &Shipment, path: &
                 let step = Step::start(format!("Clearing {} ...", path.dir));
                 // Emptying the directory is itself a change to the stand: failing in
                 // it or after it leaves the stand serving less than it did.
-                *reached = Reached::Writing;
+                report.writing();
                 let left = remote::clear_dir(session, dialect, &path.dir)?;
                 step.done(format!("Cleared {}", path.dir));
                 // What would not go stays beside the build, as a restore leaves it:
@@ -1002,8 +1068,8 @@ fn write_build(session: &Session, dialect: Dialect, shipment: &Shipment, path: &
     // Nothing to send is a stand that has the build already. Otherwise, when
     // the archive route does not apply - the caller opted out, too few files
     // to be worth packing, no tar on the server - the files go one by one.
-    if load.plan().files > 0 && archive_upload(session, dialect, &path.dir, &load, options.no_archive, reached)?.is_none() {
-        upload(session, &path.dir, load.plan(), reached)?;
+    if load.plan().files > 0 && archive_upload(session, dialect, &path.dir, &load, options.no_archive, report)?.is_none() {
+        upload(session, &path.dir, load.plan(), report)?;
     }
     let files = artifact.plan.files;
 
@@ -1016,7 +1082,7 @@ fn write_build(session: &Session, dialect: Dialect, shipment: &Shipment, path: &
         step.done(format!("Removed {count} file{plural} the newer builds added"));
     }
     if let Some(env) = &shipment.env {
-        *reached = Reached::Writing;
+        report.writing();
         write_env(session, dialect, env, kept_mode)?;
     }
     Ok(files)
@@ -1101,14 +1167,14 @@ pub(crate) fn beneath(dir: &str, file: &str) -> Option<String> {
 ///
 /// The same end as emptying the directory and sending everything, without
 /// sending everything: the stand holds the build and nothing else.
-fn remove_extra(session: &Session, dialect: Dialect, dir: &str, plan: &Plan, extra: &[&str], reached: &mut Reached) -> Result<()> {
+fn remove_extra(session: &Session, dialect: Dialect, dir: &str, plan: &Plan, extra: &[&str], report: &mut Report) -> Result<()> {
     if extra.is_empty() {
         return Ok(());
     }
     let count = extra.len();
     let plural = if count == 1 { "" } else { "s" };
     let step = Step::start(format!("Removing {count} file{plural} the build does not have ..."));
-    *reached = Reached::Writing;
+    report.writing();
     let paths: Vec<String> = extra.iter().map(|file| remote_path(dir, file)).collect();
     // What would not go stays beside the build, as when the directory is
     // emptied: stopping here would leave the stand serving half of it.
@@ -1388,7 +1454,7 @@ pub(crate) fn compare_all(targets: &[Resolved], artifacts: &[Artifact], clear: b
 /// when the upload or the unpacking fails - a stray multi-megabyte tarball
 /// next to the site is its own kind of bug. Up to v0.26 an upload that failed
 /// part-way left it there.
-fn archive_upload(session: &Session, dialect: Dialect, remote_root: &str, load: &Load, no_archive: bool, reached: &mut Reached) -> Result<Option<u64>> {
+fn archive_upload(session: &Session, dialect: Dialect, remote_root: &str, load: &Load, no_archive: bool, report: &mut Report) -> Result<Option<u64>> {
     let plan = load.plan();
     if !artifact::should_archive(plan.files, no_archive) {
         return Ok(None);
@@ -1443,7 +1509,7 @@ fn archive_upload(session: &Session, dialect: Dialect, remote_root: &str, load: 
     let step = Step::start("Unpacking on the server ...".to_string());
     // The first write to what the stand serves: `tar` that stops half-way
     // leaves part of this build next to part of the last one.
-    *reached = Reached::Writing;
+    report.writing();
     let unpack = remote::exec(
         session,
         &dialect.and_then(&dialect.untar(&remote_archive, remote_root), &dialect.remove_file(&remote_archive)),
@@ -1508,7 +1574,7 @@ pub(crate) fn remote_path(root: &str, relative: &str) -> String {
 }
 
 /// SFTP upload of a planned tree; remote directories are created as needed.
-fn upload(session: &Session, remote_root: &str, plan: &Plan, reached: &mut Reached) -> Result<u64> {
+fn upload(session: &Session, remote_root: &str, plan: &Plan, report: &mut Report) -> Result<u64> {
     let remote_root = remote_root.trim_end_matches(['/', '\\']);
     // The deploy directory with its parents: a first deploy may be the first
     // thing ever written under them. Up to v0.26 only the directory itself
@@ -1516,7 +1582,7 @@ fn upload(session: &Session, remote_root: &str, plan: &Plan, reached: &mut Reach
     session.mkdir_all(remote_root)?;
     // From here on every step writes into what the stand serves, and a
     // connection that drops after half the files leaves half of them.
-    *reached = Reached::Writing;
+    report.writing();
     // Parents before children (the plan is sorted that way), so no directory is
     // created before the one it sits in.
     for dir in &plan.dirs {
@@ -1768,6 +1834,38 @@ pub(crate) mod tests {
             Ok(entries) => entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect(),
             Err(_) => Vec::new(),
         }
+    }
+
+    /// A deploy is in the history from the moment it writes: the restart,
+    /// which runs in the middle of it, finds the record with the build beside
+    /// it - so does the next turnout, when this one never gets to the end.
+    #[test]
+    fn a_deploy_is_recorded_before_it_is_over() {
+        let stand = crate::ssh::tests::Stand::spawn_shell();
+        let (server, kept) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let site = server.path().join("site");
+        let record = kept.path().join("000001.json");
+        let restart = match cfg!(windows) {
+            true => format!("copy {} seen.json", record.display()),
+            false => format!("cp {} seen.json", record.display()),
+        };
+        let target = a_target(&site.display().to_string(), Some(&restart), None, "http://127.0.0.1:1");
+        let store = history::Store::at(kept.path().to_path_buf());
+        let means = Means {
+            store: &store,
+            connect: &|_| Ok(stand.session()),
+        };
+        let (_root, build) = a_build(&[("index.html", "v1")]);
+        let shipped = ship(&target, &Shipment::of(&build), &Options::default(), &means);
+        shipped.result.expect("a healthy deploy");
+
+        let then: history::Record = serde_json::from_slice(&std::fs::read(site.join("seen.json")).unwrap()).unwrap();
+        assert_eq!((then.id, then.outcome), (1, Outcome::Begun));
+        assert!(store.build(then.build.as_deref().unwrap()).is_some(), "with what it sends");
+        let records = store.all().unwrap();
+        assert_eq!(records.len(), 1, "one deploy, one record");
+        assert_eq!((records[0].id, records[0].outcome), (1, Outcome::Deployed));
+        assert!(records[0].restart.is_some() && !records[0].under_way());
     }
 
     /// The whole of a checked deploy, through a real SSH session into this
@@ -2519,6 +2617,7 @@ pub(crate) mod tests {
             remove,
             rollback_of: Some(1),
             group: None,
+            run: None,
         };
         deploy_over_ssh(&target, &shipment, &Options::default(), &mut Report::default(), &connect).unwrap();
         assert_eq!(std::fs::read_to_string(site.join("index.html")).unwrap(), "v1");

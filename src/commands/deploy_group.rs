@@ -193,18 +193,24 @@ impl Consist {
     fn go(&self, artifacts: &[Artifact], envs: Vec<Option<StandEnv>>, options: &Options, means: &Means) -> Result<()> {
         let cars = self.couple(artifacts, envs, options, means)?;
         let mut sent = Vec::new();
+        // The number of the run's first deploy, once it has one: what says
+        // later which deploys went out together.
+        let mut run = None;
         for (index, car) in cars.iter().enumerate() {
             let shipment = Shipment {
                 env: car.env.clone(),
                 group: Some(self.name.clone()),
+                run,
                 ..Shipment::of(car.artifact)
             };
             let shipped = deploy::ship(car.target, &shipment, &car.options(options), means);
+            run = run.or(shipped.id);
             match shipped.result {
                 Ok(()) => sent.push(shipped.id),
                 Err(err) => {
                     let failed = Failed {
                         index,
+                        run,
                         id: shipped.id,
                         outcome: shipped.outcome,
                         note: shipped.note,
@@ -213,7 +219,14 @@ impl Consist {
                 }
             }
         }
-        for car in &cars {
+        for (car, id) in cars.iter().zip(sent) {
+            // The record first: it must not name an archive that is gone.
+            if let Some(id) = id
+                && car.held().is_some()
+                && let Err(err) = amend(means.store, id, |record| record.held = None)
+            {
+                progress::warn(&format!("the history still names the backup of #{id}: {err:#}"));
+            }
             car.release(options, means);
         }
         println!("Deployed {}: {}.", self.name, self.targets.iter().map(label).collect::<Vec<_>>().join(", "));
@@ -259,12 +272,12 @@ impl Consist {
         let culprit = label(cars[failed.index].target);
         let mut fates: Vec<Option<Fate>> = cars.iter().map(|_| None).collect();
         fates[failed.index] = match failed.outcome {
-            Outcome::Partial => Some(cars[failed.index].undo(failed.id, None, &self.name, &culprit, means)),
+            Outcome::Partial => Some(cars[failed.index].undo(failed.id, None, failed.run, &self.name, &culprit, means)),
             Outcome::RolledBack => Some(Fate::Back("failed, and was rolled back by its own check".to_string())),
             _ => None,
         };
         for (index, id) in sent.iter().enumerate().rev() {
-            fates[index] = Some(cars[index].undo(*id, failed.id, &self.name, &culprit, means));
+            fates[index] = Some(cars[index].undo(*id, failed.id, failed.run, &self.name, &culprit, means));
         }
         // A backup nothing went back to has done its work.
         for (car, fate) in cars.iter().zip(&fates) {
@@ -314,6 +327,8 @@ impl Consist {
 /// The target that failed its group.
 struct Failed {
     index: usize,
+    /// The run it failed.
+    run: Option<u64>,
     id: Option<u64>,
     outcome: Outcome,
     /// What it left on its stand - true only for as long as the stand is not
@@ -353,13 +368,18 @@ struct Car<'a> {
 }
 
 impl Car<'_> {
+    /// The backup taken for the group, when that is the stand's way back.
+    fn held(&self) -> Option<&str> {
+        match &self.way_back {
+            WayBack::Backup(name) => Some(name),
+            _ => None,
+        }
+    }
+
     /// How its deploy treats the stand: as asked, with the backup that was
     /// taken for the group instead of another one.
     fn options(&self, asked: &Options) -> Options {
-        let held = match &self.way_back {
-            WayBack::Backup(name) => Some(name.clone()),
-            _ => None,
-        };
+        let held = self.held().map(str::to_string);
         Options {
             backup: asked.backup && held.is_none(),
             clear: asked.clear,
@@ -389,8 +409,9 @@ impl Car<'_> {
     }
 
     /// Take the stand back to what it ran before deploy `id`. `by` is the
-    /// deploy that failed, when it was another one than this.
-    fn undo(&self, id: Option<u64>, by: Option<u64>, group: &str, culprit: &str, means: &Means) -> Fate {
+    /// deploy that failed, when it was another one than this, and `run` the
+    /// run both went out in.
+    fn undo(&self, id: Option<u64>, by: Option<u64>, run: Option<u64>, group: &str, culprit: &str, means: &Means) -> Fate {
         let target = self.target;
         match &self.way_back {
             WayBack::Nothing => Fate::Stays("keeps the new files - it was its first deploy, there is nothing to go back to".to_string()),
@@ -409,6 +430,7 @@ impl Car<'_> {
                     remove,
                     rollback_of: Some(*before),
                     group: Some(group.to_string()),
+                    run,
                 };
                 match deploy::ship(target, &shipment, &Options::default(), means).result {
                     Ok(()) => Fate::Back(format!("back on the build of #{before}")),
@@ -421,7 +443,10 @@ impl Car<'_> {
                 // rollback would believe it.
                 if back.files
                     && let Some(id) = id
-                    && let Err(err) = amend(means.store, id, by)
+                    && let Err(err) = amend(means.store, id, |record| {
+                        record.outcome = Outcome::RolledBack;
+                        record.undone_by = by;
+                    })
                 {
                     progress::warn(&format!("the history still says the stand runs #{id}: {err:#}"));
                 }
@@ -442,15 +467,14 @@ impl Car<'_> {
     }
 }
 
-/// Write down that deploy `id` was taken back, and by which deploy's failure.
-fn amend(store: &history::Store, id: u64, by: Option<u64>) -> Result<()> {
+/// Write down what became of deploy `id` after its own record was made.
+pub(crate) fn amend(store: &history::Store, id: u64, change: impl FnOnce(&mut Record)) -> Result<()> {
     let mut record = store
         .all()?
         .into_iter()
         .find(|record| record.id == id)
         .ok_or_else(|| anyhow!("its record is gone"))?;
-    record.outcome = Outcome::RolledBack;
-    record.undone_by = by;
+    change(&mut record);
     store.amend(&record)
 }
 
@@ -511,7 +535,7 @@ fn comes_back_whole(found: &Diff, artifact: &Artifact, env: Option<&str>, clear:
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
@@ -555,15 +579,15 @@ mod tests {
 
     /// Two stands on one server - a front end and its API - this machine's
     /// history of them, and the group that goes to both.
-    struct Yard {
-        stand: Stand,
+    pub(crate) struct Yard {
+        pub stand: Stand,
         server: tempfile::TempDir,
         kept: tempfile::TempDir,
         consist: Consist,
     }
 
     impl Yard {
-        fn new() -> Self {
+        pub fn new() -> Self {
             let server = tempfile::tempdir().unwrap();
             let target = |app: &str| {
                 let mut target = a_target(&server.path().join(app).display().to_string(), None, None, "http://127.0.0.1:1");
@@ -584,28 +608,49 @@ mod tests {
             }
         }
 
-        fn site(&self, app: &str) -> PathBuf {
+        /// Where the recorded deploy went, as the catalogs would say it.
+        pub fn route(&self, record: &Record) -> Resolved {
+            self.consist
+                .targets
+                .iter()
+                .find(|target| target.app.name == record.app)
+                .expect("one of the two")
+                .clone()
+        }
+
+        /// The post-write command of the API's path.
+        pub fn restart_the_api(&mut self, command: Option<&str>) {
+            self.consist.targets[1].path.restart = command.map(str::to_string);
+        }
+
+        pub fn site(&self, app: &str) -> PathBuf {
             self.server.path().join(app)
         }
 
-        fn read(&self, app: &str, file: &str) -> String {
+        pub fn read(&self, app: &str, file: &str) -> String {
             std::fs::read_to_string(self.site(app).join(file)).unwrap_or_else(|err| format!("<{err}>"))
         }
 
-        fn store(&self) -> history::Store {
+        pub fn store(&self) -> history::Store {
             history::Store::at(self.kept.path().to_path_buf())
         }
 
-        fn records(&self) -> Vec<Record> {
+        pub fn records(&self) -> Vec<Record> {
             self.store().all().unwrap()
         }
 
         /// Deploy the group: these builds, in the order web, api.
-        fn go(&self, web: Artifact, api: Artifact, options: &Options) -> Result<()> {
+        pub fn go(&self, web: Artifact, api: Artifact, options: &Options) -> Result<()> {
             self.go_through(web, api, options, &|_| Ok(self.stand.session()))
         }
 
-        fn go_through(&self, web: Artifact, mut api: Artifact, options: &Options, connect: &dyn Fn(&Resolved) -> Result<crate::ssh::Session>) -> Result<()> {
+        pub fn go_through(
+            &self,
+            web: Artifact,
+            mut api: Artifact,
+            options: &Options,
+            connect: &dyn Fn(&Resolved) -> Result<crate::ssh::Session>,
+        ) -> Result<()> {
             api.app = "api".into();
             let store = self.store();
             let means = Means { store: &store, connect };
@@ -624,9 +669,9 @@ mod tests {
 
     /// A record's number, app and outcome, then what it was a rollback of and
     /// what it was undone by.
-    type Ending<'a> = (u64, &'a str, Outcome, Option<u64>, Option<u64>);
+    pub(crate) type Ending<'a> = (u64, &'a str, Outcome, Option<u64>, Option<u64>);
 
-    fn outcomes(records: &[Record]) -> Vec<Ending<'_>> {
+    pub(crate) fn outcomes(records: &[Record]) -> Vec<Ending<'_>> {
         records
             .iter()
             .map(|record| (record.id, record.app.as_str(), record.outcome, record.rollback_of, record.undone_by))
@@ -731,7 +776,7 @@ mod tests {
 
         // Refuses the new build and takes the old one.
         let restart = if cfg!(windows) { "findstr v1 main.js" } else { "grep -q v1 main.js" };
-        yard.consist.targets[1].path.restart = Some(restart.into());
+        yard.restart_the_api(Some(restart));
         let (_w2, web) = a_rebuild(&[("index.html", "v2")]);
         let (_a2, api) = a_rebuild(&[("main.js", "v2")]);
         let error = format!("{:#}", yard.go(web, api, &Options::default()).unwrap_err());

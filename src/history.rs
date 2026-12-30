@@ -46,6 +46,9 @@ const OUTPUT_BYTES: usize = 16 * 1024;
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
+    /// Writing to the stand began, and nothing has said yet how it ended: the
+    /// deploy is on its way, or it was stopped there - Ctrl+C, a lost laptop.
+    Begun,
     /// Through: the stand runs this build.
     Deployed,
     /// The check failed, and the stand was put back on what it ran before.
@@ -62,11 +65,12 @@ pub enum Outcome {
 impl Outcome {
     /// Whether the deploy left its files on the server.
     pub fn wrote(self) -> bool {
-        matches!(self, Outcome::Deployed | Outcome::Partial)
+        matches!(self, Outcome::Deployed | Outcome::Partial | Outcome::Begun)
     }
 
     pub fn word(self) -> &'static str {
         match self {
+            Outcome::Begun => "interrupted",
             Outcome::Deployed => "deployed",
             Outcome::RolledBack => "rolled_back",
             Outcome::Partial => "partial",
@@ -129,8 +133,30 @@ pub struct Check {
     pub answer: String,
 }
 
+/// The turnout that made a deploy, known again by its birth and not by its
+/// number alone (`process`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Maker {
+    pub pid: u32,
+    pub birth: u64,
+}
+
+impl Maker {
+    pub fn this() -> Self {
+        Self {
+            pid: std::process::id(),
+            birth: crate::process::own_birth(),
+        }
+    }
+
+    /// Whether another turnout than this one is still at it.
+    pub fn elsewhere(self) -> bool {
+        self != Self::this() && crate::process::is_alive(self.pid, self.birth)
+    }
+}
+
 /// One deploy, as it is kept.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Record {
     pub id: u64,
     /// When the deploy reached for the server, UTC.
@@ -180,9 +206,37 @@ pub struct Record {
     /// record of that, with `rollback_of`, and stays as it was itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undone_by: Option<u64>,
+    /// The run of its group this deploy belongs to, by the number of the
+    /// run's first deploy; on a rollback, the run it takes back (v1.9.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<u64>,
+    /// The backup of the stand as it was before this deploy, taken for its
+    /// group and still on the server: the group was stopped before it was
+    /// through (v1.9.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+    /// Put back from this backup by `rollback --group`, which leaves no
+    /// record of its own: what the stand ran before has no number here
+    /// (v1.9.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub put_back: Option<String>,
+    /// The process that made it, so a deploy on its way is told from one
+    /// that was stopped (v1.9.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker: Option<Maker>,
 }
 
 impl Record {
+    /// Where it went, for a person: the target, or `app → server`.
+    pub fn label(&self) -> String {
+        self.target.clone().unwrap_or_else(|| format!("{} → {}", self.app, self.server))
+    }
+
+    /// Whether another turnout is writing to the stand this very moment.
+    pub fn under_way(&self) -> bool {
+        self.outcome == Outcome::Begun && self.maker.is_some_and(Maker::elsewhere)
+    }
+
     /// Whether this deploy went to the stand `server` + `dir`.
     pub fn on(&self, server: &str, dir: &str) -> bool {
         self.server == server && same_dir(&self.dir, dir)
@@ -237,11 +291,17 @@ impl Store {
     }
 
     /// Keep `record` under the next free number, and return that number.
+    ///
+    /// The first deploy of a group's run gives the run its number.
     pub fn add(&self, record: &mut Record) -> Result<u64> {
         std::fs::create_dir_all(&self.dir).with_context(|| format!("cannot create {}", self.dir.display()))?;
         let mut id = self.highest()? + 1;
+        let opens_a_run = record.group.is_some() && record.rollback_of.is_none() && record.run.is_none();
         loop {
             record.id = id;
+            if opens_a_run {
+                record.run = Some(id);
+            }
             let path = self.dir.join(format!("{id:06}.json"));
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut file) => {
@@ -405,16 +465,96 @@ pub fn previous<'a>(records: &'a [Record], server: &str, dir: &str) -> Result<&'
         bail!("no deploy to {dir} on '{server}' is recorded on this machine - nothing to roll back");
     };
     let running = origin(records, live);
+    before(records, running).ok_or_else(|| {
+        anyhow::anyhow!(
+            "the stand runs the build of #{}, and no earlier deploy there went through - name one with --to, see `turnout history`",
+            running.id
+        )
+    })
+}
+
+/// The newest deploy that went through on `record`'s stand before it.
+fn before<'a>(records: &'a [Record], record: &Record) -> Option<&'a Record> {
     records
         .iter()
         .rev()
-        .find(|record| record.on(server, dir) && record.id < running.id && record.outcome == Outcome::Deployed)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "the stand runs the build of #{}, and no earlier deploy there went through - name one with --to, see `turnout history`",
-                running.id
-            )
-        })
+        .find(|earlier| earlier.id < record.id && earlier.on(&record.server, &record.dir) && earlier.outcome == Outcome::Deployed)
+}
+
+/// One stand of a group's run, and the way back it has.
+#[derive(Debug)]
+pub struct Stand<'a> {
+    /// The deploy that went to it with the group.
+    pub deploy: &'a Record,
+    pub back: Back<'a>,
+    /// Later deploys to it that went out on their own, and go with the run.
+    pub since: Vec<u64>,
+}
+
+/// What a stand goes back to when the run it got is taken back.
+#[derive(Debug, PartialEq)]
+pub enum Back<'a> {
+    /// The build of this deploy.
+    Build(&'a Record),
+    /// The backup taken for the group before it wrote: the run was stopped,
+    /// and what the stand ran before it is in no history here.
+    Backup(&'a str),
+    /// Nothing went through there before.
+    Nothing,
+    /// It has been taken back already.
+    Done,
+}
+
+/// The run of `group` that `rollback --group` takes back: the newest one some
+/// stand is still on. Newest deploy first - a front end goes before the API
+/// it was sent after.
+///
+/// A run whose stands have all been taken back - by its own failure, or by an
+/// earlier rollback - is passed over, so a second rollback goes one run
+/// further back. One that was only partly taken back is finished first.
+pub fn run_to_take_back<'a>(records: &'a [Record], group: &str) -> Option<Vec<Stand<'a>>> {
+    let sent = |record: &&Record| record.group.as_deref() == Some(group) && record.rollback_of.is_none();
+    let mut runs: Vec<u64> = records.iter().filter(sent).filter_map(|record| record.run).collect();
+    runs.sort_unstable();
+    runs.dedup();
+    runs.into_iter().rev().find_map(|run| {
+        let stands: Vec<Stand> = records
+            .iter()
+            .rev()
+            .filter(sent)
+            .filter(|record| record.run == Some(run) && record.outcome.wrote())
+            .map(|deploy| stand_of(records, deploy))
+            .collect();
+        stands.iter().any(|stand| stand.back != Back::Done).then_some(stands)
+    })
+}
+
+/// Where the stand `deploy` went to is now, seen from that deploy.
+fn stand_of<'a>(records: &'a [Record], deploy: &'a Record) -> Stand<'a> {
+    let mut since = Vec::new();
+    let mut taken_back = false;
+    for later in records
+        .iter()
+        .filter(|later| later.id > deploy.id && later.on(&deploy.server, &deploy.dir) && later.outcome.wrote())
+    {
+        match later.rollback_of {
+            None => since.push(later.id),
+            // One that did not get through left the stand between the two.
+            Some(_) if later.outcome != Outcome::Deployed => {}
+            Some(_) => {
+                taken_back = origin(records, later).id < deploy.id;
+                since.clear();
+            }
+        }
+    }
+    let back = match &deploy.held {
+        _ if taken_back => Back::Done,
+        // Only while the stand is as the run left it: something newer on it
+        // makes the backup the state of another day.
+        Some(backup) if running(records, &deploy.server, &deploy.dir).is_some_and(|live| live.id == deploy.id) => Back::Backup(backup),
+        _ => before(records, deploy).map_or(Back::Nothing, Back::Build),
+    };
+    Stand { deploy, back, since }
 }
 
 /// The files deploys after `record` wrote to its stand that `record`'s build
@@ -561,7 +701,135 @@ pub(crate) mod tests {
             rollback_of: None,
             group: None,
             undone_by: None,
+            run: None,
+            held: None,
+            put_back: None,
+            maker: None,
         }
+    }
+
+    /// A deploy of `front@prod`, in the run that number opened.
+    fn in_run(run: u64, id: u64, dir: &str, outcome: Outcome) -> Record {
+        let mut record = a_record(id, dir, outcome, Some(&format!("b{id}")));
+        record.group = Some("front@prod".into());
+        record.run = Some(run);
+        record
+    }
+
+    fn a_rollback(id: u64, of: u64, dir: &str, outcome: Outcome) -> Record {
+        let mut record = a_record(id, dir, outcome, Some(&format!("b{of}")));
+        record.rollback_of = Some(of);
+        record
+    }
+
+    /// `(deploy, back)` of every stand of the run to take back, in words.
+    fn ways(records: &[Record]) -> Vec<(u64, String)> {
+        run_to_take_back(records, "front@prod")
+            .unwrap_or_default()
+            .iter()
+            .map(|stand| {
+                let back = match stand.back {
+                    Back::Build(record) => format!("#{}", record.id),
+                    Back::Backup(name) => name.to_string(),
+                    Back::Nothing => "nothing".to_string(),
+                    Back::Done => "done".to_string(),
+                };
+                (stand.deploy.id, back)
+            })
+            .collect()
+    }
+
+    fn way(id: u64, back: &str) -> (u64, String) {
+        (id, back.to_string())
+    }
+
+    /// Every stand goes back to what it ran before the run, newest first; the
+    /// next rollback goes one run further, and a run that failed and took
+    /// itself back is not one to take back again.
+    #[test]
+    fn a_group_goes_back_a_whole_run_at_a_time() {
+        use Outcome::*;
+        let mut records = vec![
+            a_record(1, "/web", Deployed, Some("b1")),
+            a_record(2, "/api", Deployed, Some("b2")),
+            in_run(3, 3, "/web", Deployed),
+            in_run(3, 4, "/api", Deployed),
+            in_run(5, 5, "/web", Deployed),
+            in_run(5, 6, "/api", Deployed),
+        ];
+        assert_eq!(ways(&records), [way(6, "#4"), way(5, "#3")]);
+        assert!(run_to_take_back(&records, "front@stage").is_none(), "another profile is another group");
+
+        // Half of it is back: the rest of the same run, not the run before.
+        records.push(a_rollback(7, 4, "/api", Deployed));
+        assert_eq!(ways(&records), [way(6, "done"), way(5, "#3")]);
+        records.push(a_rollback(8, 3, "/web", Begun));
+        assert_eq!(ways(&records), [way(6, "done"), way(5, "#3")], "a rollback cut short is not a rollback");
+        records.push(a_rollback(9, 3, "/web", Deployed));
+        assert_eq!(ways(&records), [way(4, "#2"), way(3, "#1")]);
+
+        // A run that failed at the API, and took the front end back itself.
+        records.push(in_run(10, 10, "/web", Deployed));
+        records.push(in_run(10, 11, "/api", RolledBack));
+        records.push(a_rollback(12, 9, "/web", Deployed));
+        // ... and a deploy of the front end alone, after it.
+        records.push(a_record(13, "/web", Deployed, Some("b13")));
+        assert_eq!(ways(&records), [way(4, "#2"), way(3, "#1")], "#13 did not put the failed run back");
+        let stands = run_to_take_back(&records, "front@prod").unwrap();
+        assert_eq!(stands[1].since, [13], "it goes too, and is named");
+    }
+
+    /// A run stopped on the way: what had gone out and what was being written
+    /// both go back - to the backup taken for the group where there is one.
+    #[test]
+    fn a_run_cut_short_goes_back_as_far_as_it_got() {
+        use Outcome::*;
+        let mut web = in_run(3, 3, "/web", Deployed);
+        web.held = Some("20261230-120000.tar.gz".into());
+        let mut records = vec![
+            a_record(1, "/web", Deployed, Some("b1")),
+            a_record(2, "/api", Deployed, Some("b2")),
+            web,
+            in_run(3, 4, "/api", Begun),
+        ];
+        assert_eq!(ways(&records), [way(4, "#2"), way(3, "20261230-120000.tar.gz")]);
+        assert_eq!(previous(&records, "stand", "/api").unwrap().id, 2, "and alone, it goes to what went through");
+
+        records.push(a_record(5, "/web", Deployed, Some("b5")));
+        assert_eq!(ways(&records)[1], way(3, "#1"), "the backup is of a stand that has moved on");
+
+        let first = [in_run(1, 1, "/web", Deployed), in_run(1, 2, "/api", Begun)];
+        assert_eq!(ways(&first), [way(2, "nothing"), way(1, "nothing")]);
+    }
+
+    /// The first deploy of a run gives it its number; the others carry it.
+    #[test]
+    fn a_run_is_named_by_its_first_deploy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().to_path_buf());
+        store.add(&mut a_record(0, "/web", Outcome::Deployed, None)).unwrap();
+        let mut first = a_record(0, "/web", Outcome::Begun, None);
+        first.group = Some("front@prod".into());
+        store.add(&mut first).unwrap();
+        let mut second = a_record(0, "/api", Outcome::Begun, None);
+        (second.group, second.run) = (first.group.clone(), first.run);
+        store.add(&mut second).unwrap();
+        let runs: Vec<Option<u64>> = store.all().unwrap().iter().map(|record| record.run).collect();
+        assert_eq!(runs, [None, Some(2), Some(2)]);
+    }
+
+    /// A deploy on its way is told from one that was stopped by its process.
+    #[test]
+    fn a_deploy_under_way_is_not_one_that_was_stopped() {
+        let mut record = a_record(1, "/web", Outcome::Begun, None);
+        assert!(!record.under_way(), "nobody is known to be at it");
+        record.maker = Some(Maker::this());
+        assert!(!record.under_way(), "this very run is not another one");
+        record.maker = Some(Maker {
+            pid: std::process::id(),
+            birth: 1,
+        });
+        assert!(!record.under_way(), "the number was handed to another process");
     }
 
     /// A deploy taken back afterwards is written again under its own number,

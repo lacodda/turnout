@@ -253,7 +253,8 @@ fn main() {
             diff,
             format,
         } => commands::history::run(name, limit, show, diff, format),
-        cli::Command::Rollback { target, to } => commands::rollback::run(target, to),
+        cli::Command::Rollback { group: Some(group), .. } => commands::rollback::run_group(&group),
+        cli::Command::Rollback { target, to, group: None } => commands::rollback::run(target, to),
         cli::Command::Restore {
             target,
             server,

@@ -11,7 +11,7 @@ turnout history --show DEPLOY [--json]
 turnout history --diff FROM TO [--json]
 ```
 
-Every [`turnout deploy`](/turnout/reference/deploy/) that reaches the server is recorded under a number - the one the deploy's last line names (`Deploy #14 of 'myapp' to 'prod' finished`). `history` reads those records back.
+Every [`turnout deploy`](/turnout/reference/deploy/) that reaches the server is recorded under a number, from the moment it begins to write there - the one the deploy's last line names (`Deploy #14 of 'myapp' to 'prod' finished`). `history` reads those records back.
 
 | Flag | Short | Description |
 | --- | --- | --- |
@@ -47,6 +47,9 @@ Oldest first, so the newest deploy is the line above your prompt. A name narrows
 | `check failed, rolled back` / `restart failed, rolled back` / `upload failed, rolled back` | What it ran before - the deploy [put it back](/turnout/reference/deploy/#health-check-and-rollback) |
 | `rolled back with #14` | What it ran before - the deploy itself went through, and #14, of the [same group](/turnout/reference/consist/), did not |
 | `uploaded, restart failed` | The **old** service on the **new** files: they went out, and the post-write command did not finish |
+| `stopped part-way` | Part of this build beside part of the one before, or all of it with the old service still running: turnout was stopped - Ctrl+C, a lost connection to its terminal - and nobody was left to say how it ended. [`rollback`](/turnout/reference/rollback/) goes back to what ran before, a new deploy goes on |
+| `under way` | It is being deployed this very moment, by another turnout |
+| `taken back to 20261230-120000.tar.gz` | What it ran before - [`rollback --group`](/turnout/reference/rollback/#a-whole-group) put that backup back |
 | `upload failed part-way` | Part of this build beside part of the one before: writing began - the upload, the unpacking, `--clear` - and did not finish, with no check to roll back by |
 | `uploaded, check failed` | This build, failing its check, on a first deploy with nothing to roll back to |
 | `failed` | What it ran before - nothing was written |
@@ -75,7 +78,7 @@ Deploy #14 · myapp-prod: myapp → prod
 
 A deploy of a build type says so first on the `Build:` line - `the next build · 1.5.0 · ...`. The history is the one record of builds: there is no list of them beside it, and none is needed - what was built, from which commit, and where it went is all here.
 
-A deploy that went out with a [group](/turnout/reference/consist/) has a `Group:` line naming it.
+A deploy that went out with a [group](/turnout/reference/consist/) has a `Group:` line naming it, with the number of the first deploy of that run.
 
 The restart's last 100 lines are kept - the same lines the deploy showed, there when you come back to find out why the stand did not change. `#14` works as well as `14`.
 

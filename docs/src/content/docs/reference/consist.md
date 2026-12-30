@@ -93,6 +93,8 @@ Each target is a deploy of its own, recorded under its own number with the group
 25  1m ago  web-stage  1.4.0    1a2b3c4  214    6.08 MiB  7.9s    deployed (rollback to #21)
 ```
 
+A group that went through and turned out wrong goes back the way it went, as one: [`turnout rollback --group front@stage`](/turnout/reference/rollback/#a-whole-group).
+
 A stand taken back from a backup has no rollback of its own in the list; its deploy reads `rolled back with #24` - the deploy that failed.
 
 ## In the background
@@ -106,5 +108,5 @@ turnout ps
 ```
 
 :::caution[Stopping half-way]
-Ctrl+C, or `turnout stop front deploy`, ends the run where it stands: nothing is taken back, and the stands before that point keep the new builds. `turnout history front@stage` says which went out, and [`turnout rollback`](/turnout/reference/rollback/) takes each back.
+Ctrl+C, or `turnout stop front deploy`, ends the run where it stands: nothing is taken back, and the stands before that point keep the new builds. `turnout history front@stage` says which went out and where it was stopped, and [`turnout rollback --group front@stage`](/turnout/reference/rollback/#a-whole-group) takes them back.
 :::

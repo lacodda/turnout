@@ -49,3 +49,4 @@ Technical decisions that shape turnout, in the order they were made. Format: Con
 | [0043](0043-a-build-type-is-a-build-command-and-a-target-ships-one.md) | A build type is a `build-TYPE` command, and a target ships one | accepted |
 | [0044](0044-a-template-is-a-starting-point-copied-once.md) | A template is a starting point, written in turnout.json's words and copied once | accepted |
 | [0045](0045-a-group-is-deployed-to-a-profile-as-one.md) | A profile is the end of a target's name, and a group goes to one as a whole | accepted |
+| [0046](0046-a-deploy-is-on-record-from-its-first-write.md) | A deploy is on record from its first write, and a group goes back as it went | accepted |

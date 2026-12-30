@@ -89,7 +89,8 @@ pub struct DeployView {
     pub files: u64,
     pub bytes: u64,
     pub seconds: f64,
-    /// `deployed`, `rolled_back`, `partial` or `failed`.
+    /// `deployed`, `rolled_back`, `partial`, `failed`, `under_way` or
+    /// `interrupted`.
     pub outcome: &'static str,
     pub error: Option<String>,
     pub version: Option<String>,
@@ -106,6 +107,11 @@ pub struct DeployView {
     pub group: Option<String>,
     /// The deploy of the same group that failed and took this one back.
     pub undone_by: Option<u64>,
+    /// The first deploy of the group's run it belongs to; on a rollback, of
+    /// the run it takes back.
+    pub run: Option<u64>,
+    /// The backup `rollback --group` put the stand back from.
+    pub put_back: Option<String>,
     /// Whether its build is still kept, so `rollback --to` can send it.
     pub build_kept: bool,
     #[serde(skip)]
@@ -124,7 +130,7 @@ fn view(store: &history::Store, record: &Record) -> DeployView {
         files: record.files,
         bytes: record.bytes,
         seconds: (record.millis as f64 / 100.0).round() / 10.0,
-        outcome: record.outcome.word(),
+        outcome: if record.under_way() { "under_way" } else { record.outcome.word() },
         error: record.error.clone(),
         version: record.version.clone(),
         commit: record.commit.as_ref().map(|commit| commit.sha.clone()),
@@ -135,6 +141,8 @@ fn view(store: &history::Store, record: &Record) -> DeployView {
         rollback_of: record.rollback_of,
         group: record.group.clone(),
         undone_by: record.undone_by,
+        run: record.run,
+        put_back: record.put_back.clone(),
         build_kept: record.build.as_deref().is_some_and(|digest| store.build(digest).is_some()),
         kind: record.outcome,
     }
@@ -167,7 +175,14 @@ impl DeployView {
         if let Some(id) = self.undone_by {
             return format!("rolled back with #{id}");
         }
+        if let Some(backup) = &self.put_back {
+            return format!("taken back to {backup}");
+        }
         match self.kind {
+            Outcome::Begun if self.outcome == "under_way" => "under way".to_string(),
+            // Nothing came back to say how it ended: the stand holds part of
+            // this build, or all of it and no restart.
+            Outcome::Begun => "stopped part-way".to_string(),
             Outcome::Deployed => match self.rollback_of {
                 Some(id) => format!("deployed (rollback to #{id})"),
                 None => "deployed".to_string(),
@@ -258,7 +273,8 @@ fn detail(view: &DeployView) -> String {
     lines.push(format!("  When:      {} ({})", view.at, view.ago()));
     lines.push(format!("  Lands in:  {} ({})", view.path, view.dir));
     if let Some(group) = &view.group {
-        lines.push(format!("  Group:     {group}"));
+        let run = view.run.filter(|run| *run != view.id).map(|run| format!(", the run of #{run}"));
+        lines.push(format!("  Group:     {group}{}", run.unwrap_or_default()));
     }
     let mut build = Vec::new();
     build.extend(view.build_type.as_ref().map(|kind| format!("the {kind} build")));
@@ -274,7 +290,7 @@ fn detail(view: &DeployView) -> String {
     // partial one keeps its build for the files it left, not as a way back.
     match (view.kind, view.build_kept) {
         (Outcome::Deployed, true) => build.push(format!("kept - `turnout rollback --to {}` sends it again", view.id)),
-        (Outcome::Deployed | Outcome::Partial, false) => build.push("no longer kept".to_string()),
+        (Outcome::Deployed | Outcome::Partial | Outcome::Begun, false) => build.push("no longer kept".to_string()),
         _ => {}
     }
     lines.push(format!("  Build:     {}", build.join(" · ")));
@@ -476,11 +492,19 @@ mod tests {
         assert_eq!(a_view(&record).result(), "upload failed, rolled back");
         record.outcome = Outcome::Partial;
         assert_eq!(a_view(&record).result(), "upload failed part-way");
+        // Nobody lived to say how it ended.
+        record.outcome = Outcome::Begun;
+        assert_eq!(
+            (a_view(&record).result().as_str(), a_view(&record).outcome),
+            ("stopped part-way", "interrupted")
+        );
         let mut rollback = a_record(8, "/srv/site", Outcome::Deployed, Some("abc"));
         rollback.rollback_of = Some(3);
         assert_eq!(a_view(&rollback).result(), "deployed (rollback to #3)");
         // Nothing of its own failed: the group it went out with did.
         let mut undone = a_record(9, "/srv/site", Outcome::RolledBack, Some("abc"));
+        undone.put_back = Some("20261230-120000.tar.gz".into());
+        assert_eq!(a_view(&undone).result(), "taken back to 20261230-120000.tar.gz");
         undone.undone_by = Some(10);
         assert_eq!(a_view(&undone).result(), "rolled back with #10");
     }
