@@ -2187,7 +2187,7 @@ pub(crate) mod tests {
                 let (_build, build) = a_build(&[("index.html", "v1")]);
                 let connect = || torn.connect();
                 let mut report = Report::default();
-                deploy_over_ssh(&target, &Shipment::of(&build), &Options::default(), &mut report, &connect).map(|_| report)
+                deploy_over_ssh(&target, &Shipment::of(&build), &Options::default(), &mut report, &connect).map(|_| report.restart)
             });
             let waited = Instant::now();
             while !site.join("started").exists() {
@@ -2195,8 +2195,8 @@ pub(crate) mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
             torn.tear.cut(lacodda_tear::Cut::Now);
-            let report = deploying.join().unwrap().expect("the restart is followed over a new connection");
-            let restart = report.restart.expect("the restart is kept");
+            let restart = deploying.join().unwrap().expect("the restart is followed over a new connection");
+            let restart = restart.expect("the restart is kept");
             assert!(restart.ok && restart.output.contains("done"), "{restart:?}");
         });
         assert!(torn.tear.torn() >= 1, "the connection was not torn");

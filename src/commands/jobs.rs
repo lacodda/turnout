@@ -410,7 +410,7 @@ impl Party {
     /// Each writes down that it is up before it asks, so the last one to do
     /// so sees them all; two at the same moment both do, and the first to
     /// claim the run gets the answer.
-    fn all_up(&self) -> Result<Option<Vec<(String, Option<String>)>>> {
+    fn all_up(&self) -> Result<Option<Vec<notify::Addressed>>> {
         let apps = store::load_apps()?;
         let gateway = registry::gateway()?;
         let mut addresses = Vec::new();

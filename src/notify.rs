@@ -146,9 +146,12 @@ pub fn ready(app: &str, command: &str, address: Option<&str>, elapsed: Duration,
     }
 }
 
+/// An app, and where it answers when that is known.
+pub type Addressed = (String, Option<String>);
+
 /// All `turnout up NAME` started answers: the apps, each with its address.
 /// A click opens the first; the others have a button, as many as fit.
-pub fn up(name: &str, apps: &[(String, Option<String>)], elapsed: Duration) -> Toast {
+pub fn up(name: &str, apps: &[Addressed], elapsed: Duration) -> Toast {
     let names: Vec<&str> = apps.iter().map(|(app, _)| app.as_str()).collect();
     let body = match apps {
         [(_, Some(address))] => format!("{address} - in {}", human_duration(elapsed)),
