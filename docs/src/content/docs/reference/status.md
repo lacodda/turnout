@@ -51,7 +51,7 @@ Recent
   42m ago  deploy         admin -> dev (142 files)
 ```
 
-- **Apps** - every app, the server it is bound to, and the address to open it at: the [front door](/turnout/reference/gateway/#the-front-door) while the gateway runs, the app's own gateway port otherwise. The spare port is the way in when the door is shut, with the variable that carries it to the app.
+- **Apps** - every app, the server it is bound to, and the address to open it at: the [front door](/turnout/reference/gateway/#the-front-door) while the gateway runs, the app's own gateway port otherwise. The spare port is the way in when the door is shut, with the variable that carries it to the app. A path that goes to [another server](/turnout/reference/use/#one-path-another-stand) has a line of its own under its app.
 - **Groups** - each [group](/turnout/reference/group/) and where its members point.
 - **Gateway** - whether it runs, its door, and the [signals](/turnout/concepts/gateway/#when-a-stand-misbehaves) it has up: a stand that answers 502 or nothing, a session the stand refused. A signal stays until the gateway sees the opposite, and goes by itself.
 - **Jobs** - the [jobs](/turnout/reference/ps/) of your apps that are running right now, in the background or in other terminals.
@@ -72,7 +72,7 @@ $ turnout status --short
 prod | gw ok | 2 dev
 ```
 
-- **the stand** - in an app's directory, the server that app points at (`web unbound` when it points nowhere); elsewhere, every server an app is bound to. A stand the gateway has a signal about says so: `prod 502`, `prod down` when it does not answer, `prod login` when the session lapsed.
+- **the stand** - in an app's directory, the server that app points at (`web unbound` when it points nowhere); elsewhere, every server an app is bound to. A server [one path](/turnout/reference/use/#one-path-another-stand) goes to is among them. A stand the gateway has a signal about says so: `prod 502`, `prod down` when it does not answer, `prod login` when the session lapsed.
 - **the gateway** - `gw ok`, `gw down` when its process lives but does not answer, `gw off` when it is not running and an app is bound.
 - **the jobs** - running jobs counted by command: `2 dev`, `1 build`.
 - **the tunnels** - `1 tunnel`, `2 tunnels`, and `(1 down)` when a connection is lost - the client that uses it is about to fail.

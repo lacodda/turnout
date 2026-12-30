@@ -148,6 +148,9 @@ pub enum Command {
         app: Option<String>,
         /// Target server, or `-` for the one it used before; picked interactively when omitted
         server: Option<String>,
+        /// Switch this path of the app and what is beneath it, and nothing else; repeat for more
+        #[arg(long, value_name = "PATH")]
+        only: Vec<String>,
         /// Skip the stand health check
         #[arg(short = 'n', long)]
         no_check: bool,

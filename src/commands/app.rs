@@ -506,6 +506,8 @@ pub struct AppView {
     pub path_exists: bool,
     /// The server the app is bound to for development.
     pub server: Option<String>,
+    /// The paths that go to another server than the rest, and to which.
+    pub routes: BTreeMap<String, String>,
     /// The app's name behind the front door: the address to open and share.
     pub address: String,
     /// The port the dev server listens on, once the first `dev` fixed it.
@@ -543,6 +545,7 @@ impl AppView {
             path: app.path.clone(),
             path_exists: Path::new(&app.path).is_dir(),
             server: state.bindings.get(&app.name).cloned(),
+            routes: state.routes.get(&app.name).cloned().unwrap_or_default(),
             address: crate::front::address(&app.name, door.unwrap_or(crate::front::PORT)),
             dev_port: app.dev_port,
             gateway_port: app.gateway_port,
@@ -587,7 +590,10 @@ fn list(format: Format) -> Result<()> {
                 // stuck straight onto the path with no separator -
                 // `/home/me/web:7100` reads as part of the directory.
                 let spare = app.gateway_port.map(|p| format!(" (spare :{p})")).unwrap_or_default();
-                let server = app.server.as_deref().map(|server| format!("  -> {server}")).unwrap_or_default();
+                let mut server = app.server.as_deref().map(|server| format!("  -> {server}")).unwrap_or_default();
+                for (path, other) in &app.routes {
+                    server.push_str(&format!(", {path} -> {other}"));
+                }
                 format!("{:width$}  {:path_width$}  {}{spare}{server}", app.name, app.path, app.address)
             })
             .collect();
@@ -616,6 +622,9 @@ fn show(name: &str, format: Format) -> Result<()> {
             Some(server) => format!("  Server:   {server}"),
             None => format!("  Server:   none - bind one with `turnout use {} SERVER`", app.name),
         });
+        for (path, server) in &app.routes {
+            lines.push(format!("            {path} -> {server}"));
+        }
         // The front door first, the port second: the name is the address to use
         // and to share, the port is the way in when the door is shut.
         lines.push(match app.dev_port {

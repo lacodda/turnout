@@ -361,6 +361,7 @@ fn gateway_into_the_job_registry(dir: &Path) -> Result<()> {
             // A gateway from before v0.22 has no control channel; `cookie`
             // asks for a restart.
             control: None,
+            version: None,
         },
         pid: recorded.pid,
         birth,

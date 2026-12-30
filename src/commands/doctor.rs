@@ -88,6 +88,8 @@ enum Repair {
     TunnelRecord { name: String, pid: u32, birth: u64 },
     /// Drop a binding to a server that is not in the catalog.
     Unbind { app: String },
+    /// Drop a path's own way to a server that is not in the catalog.
+    Unroute { app: String, path: String },
     /// End the process holding the app's dev port - after a yes, and only
     /// while the process with that pid is the one born at `birth`.
     EndProcess {
@@ -960,7 +962,7 @@ fn stands(catalogs: &Catalogs) -> Vec<CheckView> {
         .map(|(server, health)| {
             let name = Some(server.name.as_str());
             let url = crate::health::health_url(&server.url);
-            let bound = catalogs.state.bindings.values().any(|bound| bound == &server.name);
+            let bound = catalogs.state.in_use().iter().any(|(_, used)| *used == server.name);
             let trouble = |message: String| {
                 if bound {
                     CheckView::fail(STANDS, "stand", name, message)
@@ -990,11 +992,11 @@ fn sessions(catalogs: &Catalogs, gateway: &GatewayState) -> Vec<CheckView> {
     };
     let jars = crate::control::jars(control).unwrap_or_default();
     let mut checks = Vec::new();
-    for (app, server) in &catalogs.state.bindings {
-        if !catalogs.apps.iter().any(|a| &a.name == app && a.gateway_port.is_some()) || !catalogs.servers.iter().any(|s| &s.name == server) {
+    for (app, server) in catalogs.state.in_use() {
+        if !catalogs.apps.iter().any(|a| a.name == app && a.gateway_port.is_some()) || !catalogs.servers.iter().any(|s| s.name == server) {
             continue;
         }
-        let jar = jars.iter().find(|jar| &jar.app == app && &jar.server == server);
+        let jar = jars.iter().find(|jar| jar.app == app && jar.server == server);
         let check = match crate::control::check(control, app, server) {
             Ok(check) => check,
             Err(err) => {
@@ -1076,6 +1078,22 @@ fn catalog_checks(catalogs: &Catalogs) -> Vec<CheckView> {
             checks.push(
                 CheckView::fail(CATALOG, "binding", Some(app), format!("bound to '{server}', which is not in the catalog"))
                     .repair(Repair::Unbind { app: app.clone() }),
+            );
+        }
+    }
+    for app in catalogs.state.routes.keys() {
+        for (path, server) in catalogs.state.routes_of(app).filter(|(_, server)| !server_named(server)) {
+            checks.push(
+                CheckView::fail(
+                    CATALOG,
+                    "binding",
+                    Some(app),
+                    format!("sends {path} to '{server}', which is not in the catalog"),
+                )
+                .repair(Repair::Unroute {
+                    app: app.clone(),
+                    path: path.to_string(),
+                }),
             );
         }
     }
@@ -1241,6 +1259,13 @@ fn repair(checks: &[CheckView], assume_yes: bool) -> Result<Vec<String>> {
                 if let Some(server) = state.bindings.remove(app) {
                     store::save_state(&state)?;
                     done.push(format!("{app}: unbound from '{server}', which is not in the catalog"));
+                }
+            }
+            Repair::Unroute { app, path } => {
+                let mut state = store::load_state()?;
+                if let Some(server) = state.unroute(app, path) {
+                    store::save_state(&state)?;
+                    done.push(format!("{app}: {path} no longer goes to '{server}', which is not in the catalog"));
                 }
             }
             Repair::EndProcess { app, port, pid, birth, name } => {

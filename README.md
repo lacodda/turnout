@@ -30,6 +30,8 @@ The running gateway picks this up automatically.
 'staging' is up: https://staging.example.com/health answered 200 in 84 ms.
 ```
 
+When only the payments service is worked on elsewhere, send it there alone: `turnout use web prod-eu --only /api/payments`.
+
 Start working, from wherever you happen to be. The console stays quiet once the server is up - until something breaks:
 
 ```console

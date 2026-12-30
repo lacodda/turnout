@@ -12,7 +12,12 @@ const BACK: &str = "-";
 ///
 /// `use NAME -` takes NAME back to the server it used before; a bare `use -`
 /// does that for whatever the last `use` switched - the way `cd -` does.
-pub fn run(name: Option<String>, server_name: Option<String>, no_check: bool) -> Result<()> {
+///
+/// With `only`, those paths alone are switched; see [`route`].
+pub fn run(name: Option<String>, server_name: Option<String>, only: &[String], no_check: bool) -> Result<()> {
+    if !only.is_empty() {
+        return route(name, server_name, only, no_check);
+    }
     let apps = store::load_apps()?;
     let groups = store::load_groups()?;
     let servers = store::load_servers()?;
@@ -64,7 +69,8 @@ pub fn run(name: Option<String>, server_name: Option<String>, no_check: bool) ->
             }
         }
     }
-    gateway_note(&members)?;
+    say_routes(&members, &state);
+    gateway_note(&members, &state)?;
     if !no_check {
         let health = seen.unwrap_or_else(|| health::probe_one(server));
         println!("{}", health.sentence(server));
@@ -113,13 +119,169 @@ fn back(name: &str, apps: &[App], groups: &[Group], servers: &[Server], state: &
         println!("Staying where they are, with no server before: {}.", stay.join(", "));
     }
     let moved: Vec<&App> = moves.iter().map(|(app, _)| *app).collect();
-    gateway_note(&moved)?;
+    say_routes(&moved, state);
+    gateway_note(&moved, state)?;
     if !no_check {
         let mut targets: Vec<&Server> = moves.iter().map(|(_, server)| *server).collect();
         targets.sort_by(|a, b| a.name.cmp(&b.name));
         targets.dedup_by(|a, b| a.name == b.name);
         for (server, health) in targets.iter().zip(health::probe_all(&targets)) {
             println!("{}", health.sentence(server));
+        }
+    }
+    Ok(())
+}
+
+/// `use NAME SERVER --only PATH`: requests for PATH, and what is beneath it,
+/// go to SERVER; everything else stays where it is. `-` for the server ends
+/// that. One word is the server, for the app of this directory.
+///
+/// A plain `use` moves the rest and leaves such a path alone: it was set
+/// apart on purpose, and is told of every time.
+fn route(name: Option<String>, server_name: Option<String>, only: &[String], no_check: bool) -> Result<()> {
+    let paths = only.iter().map(|path| route_path(path)).collect::<Result<Vec<_>>>()?;
+    let apps = store::load_apps()?;
+    let groups = store::load_groups()?;
+    let servers = store::load_servers()?;
+    let mut state = store::load_state()?;
+
+    let is_server = |word: &str| word == BACK || servers.iter().any(|s| s.name == word);
+    let is_switched = |word: &str| apps.iter().any(|a| a.name == word) || groups.iter().any(|g| g.name == word);
+    let (name, server_name) = match (name, server_name) {
+        (Some(word), None) if is_server(&word) && !is_switched(&word) => match crate::commands::exec::app_here(&apps)? {
+            Some(app) => (Some(app.name.clone()), Some(word)),
+            None => bail!("this directory is no app's - name the app too: `turnout use APP {word} --only {}`", paths[0]),
+        },
+        given => given,
+    };
+    let name = match name {
+        Some(name) => name,
+        None => pick::app_or_group(&apps, &groups, &state, "Switch")?,
+    };
+    let members = members(&name, &apps, &groups)?;
+
+    if server_name.as_deref() == Some(BACK) {
+        return unroute(&name, &members, &paths, &mut state);
+    }
+    let (server_name, seen) = match server_name {
+        Some(server) => (server, None),
+        None => pick_server(&name, &members, &servers, no_check)?,
+    };
+    let server = find_server(&servers, &server_name)?;
+    check_allowed(&members, server)?;
+    for app in &members {
+        for path in &paths {
+            state.route(&app.name, path, &server.name);
+        }
+    }
+    store::save_state(&state)?;
+    for app in &members {
+        for path in &paths {
+            crate::journal::record("use", Some(&app.name), Some(&server.name), Some(path));
+        }
+    }
+    for app in &members {
+        let rest = match state.bindings.get(&app.name) {
+            Some(rest) => format!("the rest stays on '{rest}'"),
+            None => format!("the rest has no server yet - `turnout use {} SERVER`", app.name),
+        };
+        println!("'{}' now uses '{}' for {}; {rest}.", app.name, server.name, paths.join(", "));
+    }
+    let flags: String = paths.iter().map(|path| format!(" --only {path}")).collect();
+    println!("To end that: `turnout use {name} -{flags}`.");
+    gateway_note(&members, &state)?;
+    session_note(&members, &server.name, &state)?;
+    if !no_check {
+        let health = seen.unwrap_or_else(|| health::probe_one(server));
+        println!("{}", health.sentence(server));
+    }
+    Ok(())
+}
+
+/// Send the paths where the rest of the app goes again.
+fn unroute(name: &str, members: &[&App], paths: &[String], state: &mut State) -> Result<()> {
+    let mut lines = Vec::new();
+    let mut ended = Vec::new();
+    for app in members {
+        for path in paths {
+            if let Some(was) = state.unroute(&app.name, path) {
+                let now = match state.server_for(&app.name, path) {
+                    Some(now) => format!("goes to '{now}' again"),
+                    None => "has no server now".to_string(),
+                };
+                lines.push(format!("{path} of '{}' {now} (was '{was}').", app.name));
+                ended.push((app.name.clone(), path.clone()));
+            }
+        }
+    }
+    if ended.is_empty() {
+        let apart: Vec<&str> = members.iter().flat_map(|app| state.routes_of(&app.name)).map(|(path, _)| path).collect();
+        bail!(
+            "'{name}' sends {} nowhere else - {}",
+            paths.join(", "),
+            if apart.is_empty() {
+                "every path of it goes to its server".to_string()
+            } else {
+                format!("the paths set apart are {}", apart.join(", "))
+            }
+        );
+    }
+    store::save_state(state)?;
+    for (app, path) in &ended {
+        crate::journal::record("use", Some(app), state.server_for(app, path), Some(path));
+    }
+    for line in lines {
+        println!("{line}");
+    }
+    gateway_note(members, state)
+}
+
+/// A path as `--only` takes it: `/api/payments`, with or without the slash
+/// in front, the one behind, or a `/*`.
+fn route_path(given: &str) -> Result<String> {
+    // Git Bash turns an argument that starts with a slash into a path of
+    // Windows before any program sees it.
+    if given.contains(':') || given.contains('\\') {
+        bail!("'{given}' is not a path on the stand - in Git Bash write it without the slash in front: `--only api/payments`");
+    }
+    let bare = given.strip_suffix("/*").unwrap_or(given).trim_matches('/');
+    if bare.is_empty() {
+        bail!("'{given}' is every path of the app - `turnout use APP SERVER` switches those");
+    }
+    if let Some(odd) = bare.chars().find(|c| matches!(c, '?' | '#' | '*') || c.is_whitespace()) {
+        bail!("'{given}' has '{odd}' in it, and a path is matched as it is written, with all that is beneath it");
+    }
+    Ok(format!("/{bare}"))
+}
+
+/// The paths that do not go where the rest does, after a switch of the rest.
+fn say_routes(members: &[&App], state: &State) {
+    for app in members {
+        for (path, server) in state.routes_of(&app.name) {
+            println!("  {path} of '{0}' stays on '{server}' - `turnout use {0} - --only {path}` ends that.", app.name);
+        }
+    }
+}
+
+/// An app logged in on its own stand is not on the one a path of it goes to
+/// now: the session is the stand's. Said when it is so, and only then - an
+/// app that sends a token instead of a cookie has nothing to do.
+fn session_note(members: &[&App], server: &str, state: &State) -> Result<()> {
+    let Some(control) = crate::registry::gateway()?.and_then(|gateway| gateway.control) else {
+        return Ok(());
+    };
+    let Ok(jars) = crate::control::jars(&control) else { return Ok(()) };
+    let logged_in = |app: &str, server: &str| jars.iter().any(|jar| jar.app == app && jar.server == server && !jar.cookies.is_empty());
+    for app in members {
+        if let Some(own) = state.bindings.get(&app.name)
+            && logged_in(&app.name, own)
+            && !logged_in(&app.name, server)
+        {
+            println!(
+                "'{0}' has a session on '{own}' and none on '{server}': log in there once (`turnout use {0} {server}`, then `turnout use {0} -`), \
+                 or hand one over with `turnout cookie set {0} --server {server}`.",
+                app.name
+            );
         }
     }
     Ok(())
@@ -191,8 +353,16 @@ fn pick_server(name: &str, members: &[&App], servers: &[Server], no_check: bool)
 }
 
 /// What happens next on the gateway's side.
-fn gateway_note(members: &[&App]) -> Result<()> {
+fn gateway_note(members: &[&App], state: &State) -> Result<()> {
     match crate::registry::gateway()? {
+        // An older one reads the binding and nothing else: the path would go
+        // to the wrong stand, and nothing would say so.
+        Some(gateway) if gateway.version.is_none() && members.iter().any(|app| state.routes.contains_key(&app.name)) => {
+            println!(
+                "The running gateway was started by an older turnout, which sends every path to the app's own server; restart it: \
+                 `turnout gateway stop`, then `turnout gateway start` (the stands' sessions start over)."
+            );
+        }
         Some(gateway) if crate::commands::gateway::probe(&gateway) => {
             // The binding is read per request (ADR 0008), the ports are not:
             // the gateway listens where the apps were when it started. An app
@@ -234,4 +404,25 @@ fn gateway_note(members: &[&App]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_is_taken_the_way_people_write_it() {
+        for given in ["/api/payments", "api/payments", "/api/payments/", "//api/payments", "/api/payments/*"] {
+            assert_eq!(route_path(given).unwrap(), "/api/payments", "{given}");
+        }
+        // What Git Bash makes of `/api/payments`.
+        let error = route_path("C:/Program Files/Git/api/payments").unwrap_err().to_string();
+        assert!(error.contains("--only api/payments"), "{error}");
+        for given in ["/", "", "/*"] {
+            assert!(route_path(given).unwrap_err().to_string().contains("every path"), "{given}");
+        }
+        for given in ["/api/*/payments", "/api?x=1", "/a b"] {
+            assert!(route_path(given).is_err(), "{given}");
+        }
+    }
 }

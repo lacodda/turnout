@@ -100,6 +100,9 @@ pub enum Work {
         /// Where the gateway takes requests about itself.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         control: Option<Control>,
+        /// The turnout that runs it, which may be an older one than this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
     },
     /// A tunnel: a port here, carried over SSH to an address the server
     /// reaches (see [`crate::tunnel`]).
@@ -585,7 +588,13 @@ pub fn gateway() -> Result<Option<crate::model::Gateway>> {
 /// A record as the gateway it describes, whether or not it still runs.
 pub fn as_gateway(entry: Entry) -> Option<crate::model::Gateway> {
     match entry.work {
-        Work::Gateway { ports, front_port, control } => Some(crate::model::Gateway {
+        Work::Gateway {
+            ports,
+            front_port,
+            control,
+            version,
+        } => Some(crate::model::Gateway {
+            version,
             pid: entry.pid,
             started: entry.started,
             ports,

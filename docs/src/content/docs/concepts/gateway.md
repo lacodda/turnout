@@ -27,6 +27,8 @@ The gateway has one door per app for the stand - `localhost:7100` forwards to wh
 
 Every name under `.localhost` resolves to loopback without a hosts file, so `turnout open myapp` is the whole address book. Details on the [`turnout gateway`](/turnout/reference/gateway/#the-front-door) page.
 
+One path of an app can go to [another stand](/turnout/reference/use/#one-path-another-stand) than the rest: `turnout use myapp prod-eu --only /api/payments`.
+
 ## Cookie jar per app+server
 
 The browser talks only to the gateway and holds only the gateway's own session. Cookies issued by stands are kept inside the gateway, in a separate jar for every app+server pair.

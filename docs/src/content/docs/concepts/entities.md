@@ -69,7 +69,7 @@ Before v0.11.0 this join lived inside the server, as a map from app name to path
 
 The current working mode, kept apart from the catalogs:
 
-- which app is bound to which server for development;
+- which app is bound to which server for development, and which of its paths go to another;
 - whether the gateway is running;
 - recent operations.
 

@@ -103,7 +103,7 @@ fn main() {
             cli::KeyCommand::Check { server, credential } => commands::key::check(server, credential),
             cli::KeyCommand::Rotate { credential, assume_yes } => commands::key_rotate::run(credential, assume_yes),
         },
-        cli::Command::Use { app, server, no_check } => commands::use_cmd::run(app, server, no_check),
+        cli::Command::Use { app, server, only, no_check } => commands::use_cmd::run(app, server, &only, no_check),
         cli::Command::Group { command } => commands::group::run(command),
         cli::Command::Gateway { command } => commands::gateway::run(command),
         cli::Command::Cookie { command } => commands::cookie::run(command),

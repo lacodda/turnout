@@ -585,6 +585,10 @@ pub struct State {
     /// `use -` takes it back to.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub previous: BTreeMap<String, String>,
+    /// The paths of an app that go to another server than the rest of it:
+    /// by app, each path with its server. What `use --only` sets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub routes: BTreeMap<String, BTreeMap<String, String>>,
     /// The app or group the last `use` switched: what a bare `use -` undoes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<String>,
@@ -604,16 +608,68 @@ impl State {
         }
     }
 
+    /// The server a request of `app` for `path` goes to: the closest path
+    /// set apart for another one, or the server the app is bound to.
+    pub fn server_for(&self, app: &str, path: &str) -> Option<&str> {
+        let apart = self.routes_of(app).filter(|(prefix, _)| is_at_or_beneath(path, prefix));
+        apart
+            .max_by_key(|(prefix, _)| prefix.len())
+            .map(|(_, server)| server)
+            .or_else(|| self.bindings.get(app).map(String::as_str))
+    }
+
+    /// The paths of `app` that go elsewhere, each with its server.
+    pub fn routes_of(&self, app: &str) -> impl Iterator<Item = (&str, &str)> {
+        self.routes
+            .get(app)
+            .into_iter()
+            .flatten()
+            .map(|(path, server)| (path.as_str(), server.as_str()))
+    }
+
+    /// Every app with a server it uses, for all of it or for some path: each
+    /// pair once.
+    pub fn in_use(&self) -> std::collections::BTreeSet<(&str, &str)> {
+        let bound = self.bindings.iter().map(|(app, server)| (app.as_str(), server.as_str()));
+        let apart = self
+            .routes
+            .keys()
+            .flat_map(|app| self.routes_of(app).map(move |(_, server)| (app.as_str(), server)));
+        bound.chain(apart).collect()
+    }
+
+    /// Send `path` of `app` to `server`, whatever the app is bound to.
+    pub fn route(&mut self, app: &str, path: &str, server: &str) {
+        self.routes.entry(app.to_string()).or_default().insert(path.to_string(), server.to_string());
+    }
+
+    /// `path` of `app` goes where the rest goes again. Returns the server it
+    /// went to, when it was set apart.
+    pub fn unroute(&mut self, app: &str, path: &str) -> Option<String> {
+        let routes = self.routes.get_mut(app)?;
+        let server = routes.remove(path);
+        if routes.is_empty() {
+            self.routes.remove(app);
+        }
+        server
+    }
+
     /// An app left the catalog: it points nowhere and is nobody's last switch.
     pub fn forget_app(&mut self, app: &str) {
+        self.routes.remove(app);
         self.bindings.remove(app);
         self.previous.remove(app);
         self.forget_name(app);
     }
 
     /// A server left the catalog: whatever pointed at it - now or before -
-    /// points nowhere. Returns the apps that lost their binding.
+    /// points nowhere, and a path that went to it goes where the rest of its
+    /// app does. Returns the apps that lost their binding.
     pub fn forget_server(&mut self, server: &str) -> Vec<String> {
+        for routes in self.routes.values_mut() {
+            routes.retain(|_, s| s != server);
+        }
+        self.routes.retain(|_, routes| !routes.is_empty());
         let unbound: Vec<String> = self.bindings.iter().filter(|(_, s)| *s == server).map(|(app, _)| app.clone()).collect();
         self.bindings.retain(|_, s| s != server);
         self.previous.retain(|_, s| s != server);
@@ -626,6 +682,12 @@ impl State {
             self.last = None;
         }
     }
+}
+
+/// Whether a request for `path` is for `prefix` or something beneath it:
+/// `/api/payments/12` is beneath `/api/payments`, `/api/payments-old` is not.
+fn is_at_or_beneath(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// The running gateway, read from its record in the job registry
@@ -642,6 +704,9 @@ pub struct Gateway {
     /// Where it takes requests about itself; `None` for a gateway started by
     /// a turnout before v0.22.
     pub control: Option<crate::registry::Control>,
+    /// The turnout it is; `None` for one before v1.9, which knows of no
+    /// paths that go elsewhere.
+    pub version: Option<String>,
     /// What it has noticed about the stands and is still seeing.
     pub signals: Vec<crate::signal::Signal>,
 }
@@ -1115,8 +1180,40 @@ mod tests {
         state.forget_server("dev");
         assert!(state.previous.is_empty());
         state.bind("web", "stage");
+        state.route("web", "/api", "qa");
         state.forget_app("web");
         assert_eq!(state, State::default());
+    }
+
+    /// A path set apart goes to its own server with all that is beneath it,
+    /// and the closest one wins; the rest goes where the app does.
+    #[test]
+    fn a_path_set_apart_goes_its_own_way() {
+        let mut state = State::default();
+        state.route("web", "/api/payments", "prod");
+        assert_eq!(state.server_for("web", "/api/payments"), Some("prod"));
+        assert_eq!(state.server_for("web", "/api/users"), None, "the rest is not bound yet");
+        state.bind("web", "staging");
+        state.route("web", "/api/payments/refunds", "qa");
+        for (path, server) in [
+            ("/api/payments/12", "prod"),
+            ("/api/payments/refunds/7", "qa"),
+            ("/api/payments-old", "staging"),
+            ("/api", "staging"),
+            ("/", "staging"),
+        ] {
+            assert_eq!(state.server_for("web", path), Some(server), "{path}");
+            assert_eq!(state.server_for("api", path), None, "another app has nothing to do with it");
+        }
+        assert_eq!(
+            state.in_use().into_iter().collect::<Vec<_>>(),
+            [("web", "prod"), ("web", "qa"), ("web", "staging")]
+        );
+        assert!(state.forget_server("prod").is_empty(), "the app is not unbound with it");
+        assert_eq!(state.server_for("web", "/api/payments/12"), Some("staging"));
+        assert_eq!(state.unroute("web", "/api/payments/refunds").as_deref(), Some("qa"));
+        assert_eq!(state.unroute("web", "/api/payments/refunds"), None);
+        assert!(state.routes.is_empty(), "nothing is left of an app with no path set apart");
     }
 
     /// The fields `use -` added are optional on disk, so a state file written

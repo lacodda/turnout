@@ -292,6 +292,14 @@ fn apps_section(view: &StatusView) -> Vec<String> {
             line.push_str(&format!("  {}", style::dim(&format!("spare :{port} ({})", app.env_var))));
         }
         lines.push(line.trim_end().to_string());
+        for (path, server) in &app.routes {
+            lines.push(format!(
+                "  {:name_width$}  -> {}  {}",
+                "",
+                style::warn(server),
+                style::dim(&format!("for {path}"))
+            ));
+        }
     }
     lines
 }
@@ -479,8 +487,8 @@ pub fn short_line(view: &StatusView, here: Option<&str>) -> String {
     let mut parts = Vec::new();
 
     let stands: BTreeSet<&str> = match here {
-        Some(app) => app.server.as_deref().into_iter().collect(),
-        None => view.apps.iter().filter_map(|app| app.server.as_deref()).collect(),
+        Some(app) => stands_of(app).collect(),
+        None => view.apps.iter().flat_map(stands_of).collect(),
     };
     let marks: BTreeMap<&str, &str> = stands
         .iter()
@@ -542,6 +550,11 @@ pub fn short_line(view: &StatusView, here: Option<&str>) -> String {
     parts.join(" | ")
 }
 
+/// The stands an app is on: its own, and those some of its paths go to.
+fn stands_of(app: &AppView) -> impl Iterator<Item = &str> {
+    app.server.iter().chain(app.routes.values()).map(String::as_str)
+}
+
 /// A status code as the short line says it.
 fn status_word(status: u16) -> &'static str {
     match status {
@@ -562,6 +575,7 @@ mod tests {
             path: String::new(),
             path_exists: true,
             server: server.map(str::to_string),
+            routes: BTreeMap::new(),
             address: format!("http://{name}.localhost"),
             dev_port: None,
             gateway_port: None,
@@ -627,6 +641,19 @@ mod tests {
             catalog: CatalogView::default(),
             recent: Vec::new(),
         }
+    }
+
+    /// A path that goes to another stand is one of the stands the prompt
+    /// names: it is the one easy to forget.
+    #[test]
+    fn the_short_line_names_the_stand_of_a_path_set_apart() {
+        let mut web = app("web", Some("staging"));
+        web.routes.insert("/api/payments".into(), "prod".into());
+        let view = status(vec![web], "running", Vec::new(), Vec::new());
+        assert_eq!(short_line(&view, Some("web")), "prod, staging | gw ok");
+        assert_eq!(short_line(&view, None), "prod, staging | gw ok");
+        let lines = apps_section(&view).join("\n");
+        assert!(lines.contains("-> prod") && lines.contains("for /api/payments"), "{lines}");
     }
 
     /// The line the plan promised, word for word.

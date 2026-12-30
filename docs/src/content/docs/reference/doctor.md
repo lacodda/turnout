@@ -92,7 +92,7 @@ What the stand answers also goes where every answer goes: an expired session rai
 - **the dotenv block** - written as the port says, or taken out when the app has no port;
 - **`.gitignore`** - the dotenv file added to the nearest one in the repository;
 - **a gateway record** whose process is gone, and **a tunnel's record** once the tunnel no longer runs;
-- **a binding** to a server that is not in the catalog;
+- **a binding** to a server that is not in the catalog, of an app or of one path of it;
 - **a process on an app's dev port** - only after a yes. turnout cannot tell a dev server left behind from one somebody is using right now, so it asks, naming the program and the pid. Off a terminal it leaves the process alone unless `--yes` is given. After the yes it looks again: a process that has gone in the meantime - its pid perhaps another program's by now - or that no longer holds the port is left alone.
 
 ```text

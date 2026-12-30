@@ -331,7 +331,13 @@ pub fn record(
     log: Option<std::path::PathBuf>,
 ) -> Result<()> {
     let detached = log.is_some();
-    registry::save(&registry::Entry::own(Work::Gateway { ports, front_port, control }, detached, log))
+    let work = Work::Gateway {
+        ports,
+        front_port,
+        control,
+        version: Some(env!("CARGO_PKG_VERSION").to_string()),
+    };
+    registry::save(&registry::Entry::own(work, detached, log))
 }
 
 /// The gateway as its record and its ports say it is - what `status` and

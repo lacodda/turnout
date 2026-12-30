@@ -418,13 +418,15 @@ async fn proxy(State(ctx): State<Ctx>, req: Request) -> Response {
     })
 }
 
-/// The binding is re-read per request: `turnout use` changes it with no IPC (ADR 0008).
-fn resolve_binding(ctx: &Ctx) -> Result<Server> {
+/// The stand this request goes to: the app's, or the one its path was set
+/// apart for.
+///
+/// Re-read per request: `turnout use` changes it with no IPC (ADR 0008).
+fn resolve_binding(ctx: &Ctx, path: &str) -> Result<Server> {
     let state = store::load_state()?;
     let server_name = state
-        .bindings
-        .get(&ctx.app)
-        .cloned()
+        .server_for(&ctx.app, path)
+        .map(str::to_string)
         .ok_or_else(|| anyhow!("app '{0}' is not bound to a server - run `turnout use {0} SERVER`", ctx.app))?;
     store::load_servers()?
         .into_iter()
@@ -433,7 +435,7 @@ fn resolve_binding(ctx: &Ctx) -> Result<Server> {
 }
 
 async fn forward(ctx: Ctx, req: Request, trace: &mut Option<crate::requests::Trace>) -> Result<Response> {
-    let server = resolve_binding(&ctx)?;
+    let server = resolve_binding(&ctx, req.uri().path())?;
     let server_name = server.name.clone();
     let client = client_for(&ctx.clients, &server)?;
 
@@ -549,7 +551,7 @@ async fn websocket_proxy(ctx: Ctx, req: Request, trace: &mut Option<crate::reque
     let mut upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &())
         .await
         .map_err(|err| anyhow!("invalid websocket upgrade: {err}"))?;
-    let server = resolve_binding(&ctx)?;
+    let server = resolve_binding(&ctx, parts.uri.path())?;
     let server_name = server.name.clone();
 
     let path_query = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");

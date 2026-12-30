@@ -243,6 +243,34 @@ pub struct ServerView {
     pub allowed_for: Vec<String>,
     /// Apps bound to this server right now.
     pub bound: Vec<String>,
+    /// Paths of apps that go to this server while the rest goes elsewhere.
+    pub routed: Vec<Routed>,
+}
+
+/// A path of an app, set apart for a server of its own.
+#[derive(Serialize)]
+pub struct Routed {
+    pub app: String,
+    pub path: String,
+}
+
+impl Routed {
+    fn to(server: &str, state: &crate::model::State) -> Vec<Self> {
+        let of = |app: &String| {
+            let app = app.clone();
+            state
+                .routes_of(&app)
+                .filter(|(_, to)| *to == server)
+                .map(|(path, _)| path.to_string())
+                .map(|path| Self { app: app.clone(), path })
+                .collect::<Vec<_>>()
+        };
+        state.routes.keys().flat_map(of).collect()
+    }
+
+    fn list(routed: &[Self]) -> String {
+        routed.iter().map(|one| format!("{} of {}", one.path, one.app)).collect::<Vec<_>>().join(", ")
+    }
 }
 
 /// A deploy target as seen from the server it lands on.
@@ -305,6 +333,7 @@ pub fn views() -> Result<Vec<ServerView>> {
                 .filter(|(_, bound)| **bound == server.name)
                 .map(|(app, _)| app.clone())
                 .collect(),
+            routed: Routed::to(&server.name, &state),
         })
         .collect())
 }
@@ -378,6 +407,9 @@ fn show(name: &str, format: Format) -> Result<()> {
         }
         if !server.bound.is_empty() {
             lines.push(format!("  Bound:      {}", server.bound.join(", ")));
+        }
+        if !server.routed.is_empty() {
+            lines.push(format!("  Only for:   {}", Routed::list(&server.routed)));
         }
         lines.join("\n")
     })
@@ -501,12 +533,9 @@ fn remove(name: &str, assume_yes: bool, force: bool) -> Result<()> {
             .map(|app| app.name.clone())
             .collect();
         let targets: Vec<String> = store::load_targets()?.into_iter().filter(|t| t.server == name).map(|t| t.name).collect();
-        let bound: Vec<String> = store::load_state()?
-            .bindings
-            .into_iter()
-            .filter(|(_, server)| server == name)
-            .map(|(app, _)| app)
-            .collect();
+        let state = store::load_state()?;
+        let routed = Routed::to(name, &state);
+        let bound: Vec<String> = state.bindings.into_iter().filter(|(_, server)| server == name).map(|(app, _)| app).collect();
         let mut with = Vec::new();
         if !targets.is_empty() {
             with.push(format!("  its targets go: {}", targets.join(", ")));
@@ -516,6 +545,9 @@ fn remove(name: &str, assume_yes: bool, force: bool) -> Result<()> {
         }
         if !bound.is_empty() {
             with.push(format!("  bound to it now, these are unbound: {}", bound.join(", ")));
+        }
+        if !routed.is_empty() {
+            with.push(format!("  these go where the rest of their app goes: {}", Routed::list(&routed)));
         }
         if !with.is_empty() {
             println!("Removing '{name}':\n{}", with.join("\n"));
@@ -560,10 +592,14 @@ fn remove(name: &str, assume_yes: bool, force: bool) -> Result<()> {
     // An app bound to a server that is gone would make the gateway answer
     // every request with "gone from the catalog"; unbound, `use` says what to do.
     let mut state = store::load_state()?;
+    let routed = Routed::to(name, &state);
     let unbound = state.forget_server(name);
     store::save_state(&state)?;
     if !unbound.is_empty() {
         println!("Unbound: {} - point them elsewhere with `turnout use APP SERVER`.", unbound.join(", "));
+    }
+    if !routed.is_empty() {
+        println!("Now going where the rest of their app goes: {}.", Routed::list(&routed));
     }
     // The variables apps had on it describe a stand that is gone.
     let forgotten = crate::envset::forget(|set| set.server == name)?;

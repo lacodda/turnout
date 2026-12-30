@@ -4963,6 +4963,125 @@ fn use_says_when_the_gateway_does_not_listen_for_the_app() {
         .stdout(predicate::str::contains("The running gateway picks this up automatically."));
 }
 
+/// A stand that says its name and the path it was asked for, whatever the
+/// path is; WebSockets are answered at any `/ws`.
+fn spawn_named_stand(listener: std::net::TcpListener, name: &'static str) {
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async move {
+            use axum::extract::ws::{WebSocketUpgrade, rejection::WebSocketUpgradeRejection};
+            use axum::response::IntoResponse;
+            let answer = move |upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>, uri: axum::http::Uri| async move {
+                let said = format!("{name} {uri}");
+                match upgrade {
+                    Ok(upgrade) => upgrade
+                        .on_upgrade(|mut socket| async move {
+                            let _ = socket.send(axum::extract::ws::Message::text(said)).await;
+                        })
+                        .into_response(),
+                    Err(_) => ([("set-cookie", "sid=1; Path=/")], said).into_response(),
+                }
+            };
+            let app = axum::Router::new().fallback(answer);
+            listener.set_nonblocking(true).unwrap();
+            axum::serve(tokio::net::TcpListener::from_std(listener).unwrap(), app).await.unwrap();
+        });
+    });
+}
+
+/// One path of an app is worked on against one stand, the rest against
+/// another: the running gateway sorts them, `use` moves the rest without
+/// touching the path, and what is forgotten here is what hurts, so every
+/// place that says where an app points says it.
+#[test]
+fn a_path_of_an_app_can_go_to_another_stand() {
+    let (dir, project) = workspace();
+    let (gateway_port, gateway_reservation) = reserved_port();
+    for name in ["staging", "prod", "qa"] {
+        let (port, listener) = reserved_port();
+        spawn_named_stand(listener, name);
+        turnout(dir.path())
+            .args(["server", "add", name, "--url", &format!("http://127.0.0.1:{port}")])
+            .assert()
+            .success();
+    }
+    turnout(dir.path())
+        .args(["app", "add", "myapp", "--path"])
+        .arg(&project)
+        .args(["--port", &gateway_port.to_string()])
+        .assert()
+        .success();
+    turnout(dir.path()).args(["use", "myapp", "staging", "--no-check"]).assert().success();
+    let _gateway = run_gateway(dir.path(), gateway_reservation);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let get = |path: &str| {
+        let url = format!("http://127.0.0.1:{gateway_port}{path}");
+        runtime.block_on(async move { reqwest::get(url).await.unwrap().text().await.unwrap() })
+    };
+    assert_eq!(get("/api/payments/12"), "staging /api/payments/12");
+
+    // From the app's directory the server alone will do; the slash in front
+    // is one Git Bash would rewrite.
+    turnout(dir.path())
+        .current_dir(&project)
+        .args(["use", "prod", "--only", "api/payments", "--no-check"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("'myapp' now uses 'prod' for /api/payments; the rest stays on 'staging'.")
+                .and(predicate::str::contains("`turnout use myapp - --only /api/payments`"))
+                .and(predicate::str::contains("has a session on 'staging' and none on 'prod'"))
+                .and(predicate::str::contains("The running gateway picks this up automatically.")),
+        );
+    assert_eq!(get("/api/payments/12?full=1"), "prod /api/payments/12?full=1");
+    assert_eq!(get("/api/payments-old"), "staging /api/payments-old");
+    assert_eq!(get("/api/users"), "staging /api/users");
+    runtime.block_on(async {
+        use futures_util::StreamExt;
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{gateway_port}/api/payments/ws"))
+            .await
+            .unwrap();
+        assert_eq!(socket.next().await.unwrap().unwrap().to_text().unwrap(), "prod /api/payments/ws");
+    });
+
+    turnout(dir.path())
+        .args(["use", "myapp", "qa", "--no-check"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("/api/payments of 'myapp' stays on 'prod'"));
+    assert_eq!(get("/api/users"), "qa /api/users");
+    assert_eq!(get("/api/payments"), "prod /api/payments");
+    assert_eq!(status_json(dir.path())["apps"][0]["routes"]["/api/payments"], "prod");
+    assert!(stdout_of(dir.path(), &["app", "show", "myapp"]).contains("/api/payments -> prod"));
+    assert!(stdout_of(dir.path(), &["server", "show", "prod"]).contains("Only for:   /api/payments of myapp"));
+
+    turnout(dir.path())
+        .args(["use", "myapp", "-", "--only", "/api/payments"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("/api/payments of 'myapp' goes to 'qa' again (was 'prod')."));
+    assert_eq!(get("/api/payments"), "qa /api/payments");
+    turnout(dir.path())
+        .args(["use", "myapp", "-", "--only", "/api/payments"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("every path of it goes to its server"));
+
+    // A server that goes takes the path with it.
+    turnout(dir.path())
+        .args(["use", "myapp", "prod", "--only", "/api/payments", "--only", "/pay", "-n"])
+        .assert()
+        .success();
+    turnout(dir.path())
+        .args(["server", "remove", "prod", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Now going where the rest of their app goes: /api/payments of myapp, /pay of myapp.",
+        ));
+    assert_eq!(get("/pay"), "qa /pay");
+}
+
 /// The signals the gateway has up, as `status --json` reports them.
 fn signals(dir: &std::path::Path) -> Vec<serde_json::Value> {
     status_json(dir)["gateway"]["signals"].as_array().cloned().unwrap_or_default()

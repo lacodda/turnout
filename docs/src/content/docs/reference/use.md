@@ -9,10 +9,13 @@ sidebar:
 turnout use [APP] [SERVER] [--no-check]
 turnout use [APP] -
 turnout use -
+turnout use [APP] SERVER --only PATH
+turnout use [APP] - --only PATH
 ```
 
 | Flag | Short | Description |
 | --- | --- | --- |
+| `--only PATH` | | Switch this path of the app and what is beneath it, and nothing else; repeat for more. See [One path, another stand](#one-path-another-stand) |
 | `--no-check` | `-n` | Skip the stand health check |
 
 The daily command: point an app at a stand. The binding is written to turnout's state; a running [gateway](/turnout/reference/gateway/) picks it up on the very next request - no restarts, no env edits.
@@ -29,6 +32,32 @@ If the app has an allow-list of servers, only those are accepted; an empty list 
 ```bash
 turnout use contour staging   # the whole contour switches together
 ```
+
+## One path, another stand
+
+Payments are being worked on against `prod-eu`, the rest of the app against `staging` - because only one of them has the data, or the new version of that one service:
+
+```bash
+turnout use myapp prod-eu --only /api/payments
+```
+
+```text
+'myapp' now uses 'prod-eu' for /api/payments; the rest stays on 'staging'.
+To end that: `turnout use myapp - --only /api/payments`.
+The running gateway picks this up automatically.
+```
+
+- **A path is itself and what is beneath it**: `/api/payments` and `/api/payments/12`, not `/api/payments-old`. It is the path the app asks the gateway for. Where two paths fit, the longer one wins.
+- **A plain `use` moves the rest.** `turnout use myapp qa` sends everything but `/api/payments` to `qa`, and says that the path stays on `prod-eu`. It ends when you end it: `-` in place of the server, or the server's removal from the catalog.
+- **You see it wherever you see the binding**: [`status`](/turnout/reference/status/) lists the path under the app, the [prompt line](/turnout/guides/prompt-line/) names both stands, `app show`, `server show` and the [request log](/turnout/reference/gateway/#requests) say which is which.
+- **In the app's directory the server alone will do**: `turnout use prod-eu --only /api/payments`.
+- **A group** takes `--only` too, for every member.
+
+A session belongs to a stand, so the one on `staging` does not count on `prod-eu`, and `use` says when that is the case: log in there once - `turnout use myapp prod-eu`, then `turnout use myapp -`; the [jar](/turnout/concepts/gateway/#cookie-jar-per-appserver) keeps the session - or hand one over with [`turnout cookie set`](/turnout/reference/cookie/). An app that sends a token of its own sends the same one to both.
+
+In Git Bash write the path without the slash in front, `--only api/payments`: Git Bash turns an argument that starts with one into a Windows path before turnout sees it.
+
+What only the app's own stand decides stays with it: [variables](/turnout/reference/env/) for `dev` and `run`, and the stand a [deploy](/turnout/reference/deploy/) goes to.
 
 ## Picking, with the stands' health
 

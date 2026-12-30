@@ -45,7 +45,7 @@ turnout server list         # one line per server: name, URL, label
 turnout server show prod    # full card: URL, SSH, shell, host key, credential, which targets land here
 ```
 
-**Shell** is the shell that answers SSH there - `sh`, or `cmd.exe` on a [Windows server](/turnout/concepts/windows-servers/) - as turnout learned it on the first command that needed one; until then it reads *not asked yet*. **Host key** is the key `~/.ssh/known_hosts` trusts for the server's SSH address (`ED25519 SHA256:...`), or *not seen yet* before the first connection - see [Host keys](/turnout/concepts/host-keys/). `show` also names the apps whose allow-list has the server (**Used by**) and the apps bound to it right now (**Bound**). Both take `--json` and print the same fields as JSON - `list` an array of what `show` prints for one. See [JSON output](/turnout/concepts/json-output/).
+**Shell** is the shell that answers SSH there - `sh`, or `cmd.exe` on a [Windows server](/turnout/concepts/windows-servers/) - as turnout learned it on the first command that needed one; until then it reads *not asked yet*. **Host key** is the key `~/.ssh/known_hosts` trusts for the server's SSH address (`ED25519 SHA256:...`), or *not seen yet* before the first connection - see [Host keys](/turnout/concepts/host-keys/). `show` also names the apps whose allow-list has the server (**Used by**) and the apps bound to it right now (**Bound**), and the [paths](/turnout/reference/use/#one-path-another-stand) sent to it while the rest of their app goes elsewhere (**Only for**). Both take `--json` and print the same fields as JSON - `list` an array of what `show` prints for one. See [JSON output](/turnout/concepts/json-output/).
 
 Omit the name on a terminal and turnout offers a [picker](/turnout/concepts/pickers/); `edit` and `remove` do the same.
 
@@ -96,7 +96,7 @@ turnout server remove staging [--yes] [--force]
 | `--yes` | `-y` | Skip the confirmation prompt |
 | `--force` | `-f` | Remove it even when it is the only server an app may use - that app may then use any server |
 
-Apps that allowed this server are updated automatically - the name is removed from their allow-lists. The [targets](/turnout/reference/target/) that land on it are removed with it, apps bound to it are unbound, and the variables apps had stored for it with [`turnout env`](/turnout/reference/env/) are removed - out of the keyring as well.
+Apps that allowed this server are updated automatically - the name is removed from their allow-lists. The [targets](/turnout/reference/target/) that land on it are removed with it, apps bound to it are unbound, a path that went to it goes where the rest of its app does, and the variables apps had stored for it with [`turnout env`](/turnout/reference/env/) are removed - out of the keyring as well.
 
 An empty allow-list allows **every** server, so a server that is the only one an app may use is not removed by default: taking it off the list would quietly turn "only prod" into "anything".
 
