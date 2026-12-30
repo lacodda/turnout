@@ -369,6 +369,25 @@ fn a_windows_server_lives_through_every_kind_of_deploy() {
     ok(data, &["deploy", "web-win", "--no-build", "--clear"]);
     assert_landed(&site, SECOND_BUILD);
     assert_absent(&site, "stray.txt");
+
+    // 6. The env file is told apart from the build's files, and what somebody
+    //    changed in it by hand is named before a deploy writes over it.
+    ok(data, &["target", "edit", "web-win", "--env-file", ".env"]);
+    ok(data, &["env", "set", "FIRST=1", "SECOND=2", "--app", "web", "--server", "win"]);
+    let compare = || json(data, &["deploy", "web-win", "--no-build", "--diff", "--json"])[0].clone();
+    assert_eq!(compare()["env_file"]["state"], "missing");
+    ok(data, &["deploy", "web-win", "--no-build"]);
+    let compared = compare();
+    assert_eq!(compared["env_file"]["state"], "same", "{compared:#}");
+    assert!(!compared["extra"].to_string().contains(".env"), "{compared:#}");
+    std::fs::write(site.join(".env"), "FIRST=1\r\nSECOND=by hand\r\nTHIRD=3\r\n").unwrap();
+    let compared = compare();
+    assert_eq!(compared["env_file"]["updated"], serde_json::json!(["SECOND"]), "{compared:#}");
+    assert_eq!(compared["env_file"]["removed"], serde_json::json!(["THIRD"]), "{compared:#}");
+    let output = turnout(data).args(["doctor", "--server", "win", "--json"]).output().unwrap();
+    let view: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|err| panic!("{err}: {}", printed(&output)));
+    let found = view["checks"].as_array().unwrap().iter().find(|check| check["check"] == "stand_env");
+    assert_eq!(found.map(|check| check["state"].clone()), Some("warn".into()), "{view:#}");
 }
 
 /// A group goes to a Windows server as one: the front end that went out is

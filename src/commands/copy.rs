@@ -62,7 +62,7 @@ pub fn run(from: PathBuf, to: String, credential: Option<String>, diff_only: boo
     }
 
     let step = Step::start(format!("Comparing {} files with {dir} ...", plan.files));
-    let diff = manifest::diff(&session, dialect, &dir, &plan, false)?;
+    let diff = manifest::diff(&session, dialect, &dir, &plan, false, None)?;
     let choice = Choice::of(&diff, &plan);
     step.done(choice.summary(plan.files));
     for line in choice.lines() {
@@ -429,7 +429,7 @@ mod tests {
             ("me@example.com/new.xml", "fresh"),
             ("other@example.com/acct-1/first.xml", "deep"),
         ]);
-        let diff = manifest::diff(&session, dialect, &dir, &plan, false).unwrap();
+        let diff = manifest::diff(&session, dialect, &dir, &plan, false, None).unwrap();
         let choice = Choice::of(&diff, &plan);
         assert_eq!(
             choice.send.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -454,7 +454,7 @@ mod tests {
         assert!(travelling.is_empty(), "every file is in place: {travelling:?}");
 
         // Nothing new: nothing goes.
-        let again = manifest::diff(&session, dialect, &dir, &plan, false).unwrap();
+        let again = manifest::diff(&session, dialect, &dir, &plan, false, None).unwrap();
         assert!(Choice::of(&again, &plan).send.is_empty());
 
         #[cfg(unix)]

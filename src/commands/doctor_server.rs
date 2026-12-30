@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 
 use crate::commands::doctor::CheckView;
+use crate::envset::{FileDiff, FileState};
 use crate::health::Health;
 use crate::model::{App, Auth, Credential, Server};
 use crate::shell::Dialect;
@@ -43,7 +44,7 @@ const LOW_SPACE: u64 = 1024 * 1024 * 1024;
 
 /// The deploy steps, in the order a deploy takes them; what a check guards.
 const STEPS: [(&str, &[&str]); 4] = [
-    ("start", &["artifacts", "credential"]),
+    ("start", &["artifacts", "credential", "variables"]),
     ("connect", &["sshd", "sign_in"]),
     ("upload", &["writable", "disk"]),
     ("restart", &["restart"]),
@@ -83,6 +84,15 @@ struct Login {
     credential: Credential,
     /// Path name -> the path, for the targets that sign in with this credential.
     paths: BTreeMap<String, (crate::model::Path, Option<App>)>,
+    /// The env files the targets among them write.
+    env_files: Vec<EnvFile>,
+}
+
+/// The env file a target writes, and what it would write now.
+struct EnvFile {
+    target: crate::model::Target,
+    file: String,
+    text: String,
 }
 
 /// Every check of one server.
@@ -125,6 +135,8 @@ pub fn checks(server: &Server) -> Result<Vec<CheckView>> {
 fn logins(server: &Server, apps: &[App], credentials: &[Credential], paths: &[crate::model::Path], checks: &mut Vec<CheckView>) -> Vec<Login> {
     let mut logins: BTreeMap<String, Login> = BTreeMap::new();
     let find = |name: &str| credentials.iter().find(|c| c.name == name).cloned();
+    let sets = store::load_env().unwrap_or_default();
+    let mut asked = std::collections::BTreeSet::new();
     for target in store::load_targets().unwrap_or_default().into_iter().filter(|t| t.server == server.name) {
         let Some(credential) = find(&target.credential) else {
             checks.push(
@@ -164,14 +176,29 @@ fn logins(server: &Server, apps: &[App], credentials: &[Credential], paths: &[cr
                 .fix(format!("turnout app edit {} --dist DIR", app.name)),
             );
         }
-        logins
-            .entry(credential.name.clone())
-            .or_insert_with(|| Login {
-                credential,
-                paths: BTreeMap::new(),
+        // A value the keyring lost stops a deploy before it connects; one
+        // that is all there is only worth a line in the local checklist.
+        let set = sets.iter().find(|set| set.app == target.app && set.server == server.name);
+        if let Some(set) = set.filter(|set| asked.insert(set.app.clone()))
+            && let Some(check) = crate::commands::doctor::variables_check(set)
+            && check.state == crate::commands::doctor::State::Fail
+        {
+            checks.push(check.under(SERVER));
+        }
+        let env_file = target.env_file.as_deref().and_then(|file| {
+            Some(EnvFile {
+                file: crate::model::stand_file(&path.dir, file),
+                text: crate::envset::render(&crate::envset::values(&target.app, &server.name).ok()?),
+                target: target.clone(),
             })
-            .paths
-            .insert(path.name.clone(), (path, app));
+        });
+        let login = logins.entry(credential.name.clone()).or_insert_with(|| Login {
+            credential,
+            paths: BTreeMap::new(),
+            env_files: Vec::new(),
+        });
+        login.paths.insert(path.name.clone(), (path, app));
+        login.env_files.extend(env_file);
     }
     if logins.is_empty() {
         match server.credential.as_deref().map(|name| (name, find(name))) {
@@ -181,6 +208,7 @@ fn logins(server: &Server, apps: &[App], credentials: &[Credential], paths: &[cr
                     Login {
                         credential,
                         paths: BTreeMap::new(),
+                        env_files: Vec::new(),
                     },
                 );
             }
@@ -288,7 +316,34 @@ fn through(server: &Server, login: &Login) -> Vec<CheckView> {
     for (path, app) in login.paths.values() {
         checks.extend(path_checks(&session, dialect, &credential.user, path, app.as_ref()));
     }
+    checks.extend(login.env_files.iter().map(|env| env_file_check(env, &session)));
     checks
+}
+
+/// The env file on the stand against what turnout would write: what somebody
+/// edited there by hand goes with the next deploy, and what was changed here
+/// is not there until then.
+fn env_file_check(env: &EnvFile, session: &Session) -> CheckView {
+    let EnvFile { target, file, text } = env;
+    let name = Some(target.name.as_str());
+    let diff = session.read_text(file).and_then(|theirs| FileDiff::new(file, text, theirs.as_deref()));
+    match diff {
+        Ok(diff) => match diff.state {
+            FileState::Same => CheckView::ok(PATHS, "stand_env", name, format!("{file} says what `turnout env` has")),
+            FileState::Missing => CheckView::info(PATHS, "stand_env", name, format!("{file} is not there yet - a deploy writes it")),
+            FileState::Differs => CheckView::warn(
+                PATHS,
+                "stand_env",
+                name,
+                format!("{file} is not what `turnout env` has - a deploy would {}", diff.changes()),
+            )
+            .fix(format!(
+                "turnout deploy {} - or, to keep what is there: turnout env set NAME --app {} --server {}",
+                target.name, target.app, target.server
+            )),
+        },
+        Err(err) => CheckView::warn(PATHS, "stand_env", name, format!("{err:#}")),
+    }
 }
 
 /// What the server says about one deploy directory.
@@ -1013,6 +1068,31 @@ fn web_check(server: &Server, health: Health) -> CheckView {
 mod tests {
     use super::*;
     use crate::commands::doctor::State;
+
+    /// What is in the stand's env file and what a deploy would write there
+    /// are two things until the deploy; the doctor names the difference, and
+    /// no value.
+    #[test]
+    fn the_env_file_on_the_stand_is_held_against_ours() {
+        let stand = crate::ssh::tests::Stand::spawn();
+        let session = stand.session();
+        let target: crate::model::Target =
+            serde_json::from_value(serde_json::json!({ "name": "web-stand", "app": "web", "server": "stand", "credential": "deploy", "path": "web" })).unwrap();
+        let env = EnvFile {
+            target,
+            file: "/.env".into(),
+            text: "TOKEN=hush\n".into(),
+        };
+        let there = stand.root.path().join(".env");
+        assert_eq!(env_file_check(&env, &session).state, State::Info, "nothing is wrong before the first deploy");
+        std::fs::write(&there, "TOKEN=hush\n").unwrap();
+        assert_eq!(env_file_check(&env, &session).state, State::Ok);
+        std::fs::write(&there, "TOKEN=old-hush\nMINE=1\n").unwrap();
+        let check = env_file_check(&env, &session);
+        assert_eq!(check.state, State::Warn);
+        assert!(check.message.ends_with("a deploy would update TOKEN · remove MINE"), "{}", check.message);
+        assert!(!check.message.contains("hush"), "{}", check.message);
+    }
 
     /// Quoted words stay whole, as written, and come apart again exactly
     /// where the shell would take them apart.

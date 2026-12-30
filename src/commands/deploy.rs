@@ -8,6 +8,7 @@ use crate::artifact::{self, Artifact, Plan};
 use crate::cli::DeployFlags;
 use crate::commands::jobs::Placement;
 use crate::detached::Remote;
+use crate::envset::FileState;
 use crate::history::{self, Outcome};
 use crate::job;
 use crate::model::{HealthCheck, Probe};
@@ -1026,14 +1027,13 @@ fn refresh(session: &mut Session, connect: &dyn Fn() -> Result<Session>) {
 fn write_build(session: &Session, dialect: Dialect, shipment: &Shipment, path: &crate::model::Path, options: &Options, report: &mut Report) -> Result<u64> {
     let artifact = shipment.artifact;
     let mut kept_mode = None;
-    let load = match compare_with_stand(session, dialect, &path.dir, &artifact.plan, options.clear) {
+    // The env file is not the build's, and is written again below: taken away
+    // by `--clear` and made anew, it would lose the mode its owner gave it.
+    let env = shipment.env.as_ref().and_then(|env| beneath(&path.dir, &env.file));
+    let load = match compare_with_stand(session, dialect, &path.dir, &artifact.plan, options.clear, env.as_deref()) {
         Some(diff) => {
             if options.clear {
-                // The env file is not the build's, and is written again below:
-                // taken away and made anew, it would lose the mode its owner
-                // gave it.
-                let env = shipment.env.as_ref().and_then(|env| beneath(&path.dir, &env.file));
-                let extra: Vec<&str> = diff.extra.iter().map(String::as_str).filter(|file| Some(*file) != env.as_deref()).collect();
+                let extra: Vec<&str> = diff.extra.iter().map(String::as_str).collect();
                 remove_extra(session, dialect, &path.dir, &artifact.plan, &extra, report)?;
             }
             let send: std::collections::BTreeSet<&str> = diff.added.iter().chain(&diff.updated).map(String::as_str).collect();
@@ -1122,9 +1122,9 @@ impl Load<'_> {
 /// the directory; and when it has nothing to hash with - a same-size edit
 /// would then read as unchanged, and a deploy must never leave a changed
 /// file behind because it looked the same from outside.
-fn compare_with_stand(session: &Session, dialect: Dialect, dir: &str, plan: &Plan, clear: bool) -> Option<crate::manifest::Diff> {
+fn compare_with_stand(session: &Session, dialect: Dialect, dir: &str, plan: &Plan, clear: bool, env: Option<&str>) -> Option<crate::manifest::Diff> {
     let step = Step::start(format!("Comparing {} files with {dir} ...", plan.files));
-    let diff = match crate::manifest::diff(session, dialect, dir, plan, clear) {
+    let diff = match crate::manifest::diff(session, dialect, dir, plan, clear, env) {
         Ok(diff) => diff,
         Err(err) => {
             step.clear();
@@ -1399,6 +1399,24 @@ struct Compared {
     dir: String,
     #[serde(flatten)]
     diff: crate::manifest::Diff,
+    /// The env file the deploy writes there; `null` for a target without one.
+    env_file: Option<crate::envset::FileDiff>,
+}
+
+/// What the deploy changes in the target's env file, asked of the stand.
+fn env_file_diff(session: &Session, env: Option<&StandEnv>) -> Result<Option<crate::envset::FileDiff>> {
+    env.map(|env| crate::envset::FileDiff::new(&env.file, &env.text, session.read_text(&env.file)?.as_deref()))
+        .transpose()
+}
+
+/// The line `--diff` says of the env file.
+fn env_file_line(diff: &crate::envset::FileDiff, count: usize) -> String {
+    let variables = format!("{count} variable{}", if count == 1 { "" } else { "s" });
+    match diff.state {
+        FileState::Same => format!("env file {}: has the {variables} of `turnout env`", diff.file),
+        FileState::Missing => format!("env file {}: not there yet, written with {variables}", diff.file),
+        FileState::Differs => format!("env file {}: {}", diff.file, diff.changes()),
+    }
 }
 
 /// `--diff`: compare the build with every target, write nothing.
@@ -1407,6 +1425,8 @@ pub(crate) fn compare_all(targets: &[Resolved], artifacts: &[Artifact], clear: b
     for target in targets {
         let artifact = artifact_for(artifacts, target);
         let path = &target.path;
+        let env = stand_env(target)?;
+        let apart = env.as_ref().and_then(|env| beneath(&path.dir, &env.file));
         if json {
             let session = remote::connect(&target.server, &target.credential)?;
             let dialect = remote::dialect(&session, &target.server)?;
@@ -1415,7 +1435,8 @@ pub(crate) fn compare_all(targets: &[Resolved], artifacts: &[Artifact], clear: b
                 target: label(target),
                 server: target.server.name.clone(),
                 dir: path.dir.clone(),
-                diff: crate::manifest::diff(&session, dialect, &path.dir, &artifact.plan, clear)?,
+                diff: crate::manifest::diff(&session, dialect, &path.dir, &artifact.plan, clear, apart.as_deref())?,
+                env_file: env_file_diff(&session, env.as_ref())?,
             });
             continue;
         }
@@ -1427,12 +1448,16 @@ pub(crate) fn compare_all(targets: &[Resolved], artifacts: &[Artifact], clear: b
         step.done(format!("Connected to {where_to}"));
         remote::check_quotable(dialect, &[&path.dir])?;
         let step = Step::start(format!("Comparing {} files with {} ...", artifact.plan.files, path.dir));
-        let diff = crate::manifest::diff(&session, dialect, &path.dir, &artifact.plan, clear)?;
+        let diff = crate::manifest::diff(&session, dialect, &path.dir, &artifact.plan, clear, apart.as_deref())?;
+        let env_diff = env_file_diff(&session, env.as_ref())?;
         step.done(format!("Compared {} files with {}", artifact.plan.files, path.dir));
         for line in diff.lines() {
             progress::info(&line);
         }
-        progress::outro(if diff.changes() {
+        if let (Some(diff), Some(env)) = (&env_diff, &env) {
+            progress::info(&env_file_line(diff, env.count));
+        }
+        progress::outro(if diff.changes() || env_diff.is_some_and(|diff| diff.state != FileState::Same) {
             "Nothing was written - deploy without --diff to make these changes"
         } else {
             "Nothing was written - the stand already has this build"

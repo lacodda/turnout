@@ -131,6 +131,12 @@ impl CheckView {
         Self::new(section, check, State::Fail, subject, message)
     }
 
+    /// The same finding, under another heading.
+    pub(crate) fn under(mut self, section: &'static str) -> Self {
+        self.section = section;
+        self
+    }
+
     /// What to run, or what to change.
     pub(crate) fn fix(mut self, fix: impl Into<String>) -> Self {
         self.fix = Some(fix.into());
@@ -243,6 +249,7 @@ struct Catalogs {
     paths: Vec<crate::model::Path>,
     credentials: Vec<crate::commands::credential::CredentialView>,
     state: crate::model::State,
+    variables: Vec<crate::envset::EnvSet>,
 }
 
 impl Catalogs {
@@ -254,6 +261,7 @@ impl Catalogs {
             paths: store::load_paths()?,
             credentials: crate::commands::credential::views()?,
             state: store::load_state()?,
+            variables: store::load_env()?,
         })
     }
 }
@@ -489,7 +497,41 @@ fn app_checks(app: &App, catalogs: &Catalogs, gateway: &GatewayState, tools: &To
     if dir_ok {
         checks.extend(env_file_checks(app));
     }
+    checks.extend(catalogs.variables.iter().filter(|set| set.app == app.name).filter_map(variables_check));
     checks
+}
+
+/// Whether the keyring holds what the catalog says the app has for a stand.
+/// `dev` and a deploy there stop at the first value that is gone; `None` when
+/// the keyring does not answer at all, which has a line of its own.
+pub(crate) fn variables_check(set: &crate::envset::EnvSet) -> Option<CheckView> {
+    let name = Some(set.app.as_str());
+    let gone = crate::envset::missing(set).ok()?;
+    let count = set.variables.len();
+    if gone.is_empty() {
+        let variables = plural(count, "variable", "variables");
+        return Some(CheckView::ok(
+            APPS,
+            "variables",
+            name,
+            format!("{count} {variables} for {}, in the keyring", set.server),
+        ));
+    }
+    Some(
+        CheckView::fail(
+            APPS,
+            "variables",
+            name,
+            format!(
+                "the keyring does not hold {} of its {count} {} for {}: {} - `dev` and a deploy there stop at that",
+                gone.len(),
+                plural(count, "variable", "variables"),
+                set.server,
+                gone.join(", ")
+            ),
+        )
+        .fix(format!("turnout env set {} --app {} --server {}", gone.join(" "), set.app, set.server)),
+    )
 }
 
 /// Whether the turnout.json that describes the app reads, and says what the

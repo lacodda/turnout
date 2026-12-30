@@ -497,7 +497,7 @@ fn way_back(target: &Resolved, artifact: &Artifact, env: Option<&StandEnv>, opti
         .and_then(|record| Some((record.id, KeptBuild::of(means.store, record).ok().flatten()?)));
     let nothing = Plan::default();
     let plan = recorded.as_ref().map_or(&nothing, |(_, build)| &build.artifact.plan);
-    let found = manifest::diff(&session, dialect, &path.dir, plan, false);
+    let found = manifest::diff(&session, dialect, &path.dir, plan, false, None);
     if let Ok(found) = &found {
         if found.first {
             step.done(format!("{name}: {} is not there yet - its first deploy has nothing to go back to", path.dir));

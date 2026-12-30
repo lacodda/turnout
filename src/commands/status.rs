@@ -291,6 +291,11 @@ fn apps_section(view: &StatusView) -> Vec<String> {
         if door_open && let Some(port) = app.gateway_port {
             line.push_str(&format!("  {}", style::dim(&format!("spare :{port} ({})", app.env_var))));
         }
+        // The ones `dev` hands over now: those of the stand it points at.
+        if let Some(count) = app.server.as_ref().and_then(|server| app.variables.get(server)) {
+            let plural = if *count == 1 { "" } else { "s" };
+            line.push_str(&format!("  {}", style::dim(&format!("{count} variable{plural}"))));
+        }
         lines.push(line.trim_end().to_string());
         for (path, server) in &app.routes {
             lines.push(format!(
@@ -576,6 +581,7 @@ mod tests {
             path_exists: true,
             server: server.map(str::to_string),
             routes: BTreeMap::new(),
+            variables: BTreeMap::new(),
             address: format!("http://{name}.localhost"),
             dev_port: None,
             gateway_port: None,

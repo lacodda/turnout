@@ -18,6 +18,8 @@
 //! signed token is longer than that. The catalog says how many pieces a
 //! variable has; an empty value has none, and nothing is stored for it.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -209,6 +211,94 @@ pub fn values(app: &str, server: &str) -> Result<Vec<(String, String)>> {
             Ok((variable.name.clone(), value))
         })
         .collect()
+}
+
+/// The variables of a set whose value the keyring does not hold: the name
+/// came with a copied data directory, or somebody tidied the keyring up.
+pub fn missing(set: &EnvSet) -> Result<Vec<String>> {
+    let mut gone = Vec::new();
+    for variable in &set.variables {
+        for part in 0..variable.parts {
+            if secrets::find(&account(&set.app, &set.server, &variable.name, part))?.is_none() {
+                gone.push(variable.name.clone());
+                break;
+            }
+        }
+    }
+    Ok(gone)
+}
+
+/// What a deploy does to the env file on the stand, by the names of the
+/// variables: a value never leaves this module.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct FileDiff {
+    pub file: String,
+    pub state: FileState,
+    /// Variables turnout has and the file does not.
+    pub added: Vec<String>,
+    /// Variables with another value there.
+    pub updated: Vec<String>,
+    /// Variables only the file has: somebody wrote them there by hand, or
+    /// they were removed here since the last deploy.
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FileState {
+    Same,
+    Differs,
+    /// It is not on the stand yet.
+    Missing,
+}
+
+impl FileDiff {
+    /// Compare what turnout would write, `ours`, with what the stand has.
+    pub fn new(file: &str, ours: &str, theirs: Option<&str>) -> Result<Self> {
+        // The last of two lines with one name is the one every reader takes.
+        let ours: BTreeMap<String, String> = parse(ours)?.into_iter().collect();
+        let mut diff = Self {
+            file: file.to_string(),
+            state: FileState::Missing,
+            added: Vec::new(),
+            updated: Vec::new(),
+            removed: Vec::new(),
+        };
+        let theirs: BTreeMap<String, String> = match theirs {
+            Some(text) => parse(text)
+                .with_context(|| format!("{file} on the server does not read"))?
+                .into_iter()
+                .collect(),
+            None => {
+                diff.added = ours.into_keys().collect();
+                return Ok(diff);
+            }
+        };
+        for (name, value) in &ours {
+            match theirs.get(name) {
+                None => diff.added.push(name.clone()),
+                Some(there) if there != value => diff.updated.push(name.clone()),
+                Some(_) => {}
+            }
+        }
+        diff.removed = theirs.into_keys().filter(|name| !ours.contains_key(name)).collect();
+        diff.state = if diff.added.is_empty() && diff.updated.is_empty() && diff.removed.is_empty() {
+            FileState::Same
+        } else {
+            FileState::Differs
+        };
+        Ok(diff)
+    }
+
+    /// `add A, B · update C`, for a file that is there and differs.
+    pub fn changes(&self) -> String {
+        [("add", &self.added), ("update", &self.updated), ("remove", &self.removed)]
+            .into_iter()
+            .filter(|(_, names)| !names.is_empty())
+            .map(|(verb, names)| format!("{verb} {}", names.join(", ")))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
 }
 
 /// Remove variables of `app` on `server`: the ones named, or all of them.
@@ -506,6 +596,22 @@ mod tests {
         assert!(text.contains("DOLLAR='pa$$word #1'\n"), "a dollar stays literal: {text}");
         assert!(text.contains("EMPTY=\n"), "{text}");
         assert_eq!(text.lines().count(), pairs.len(), "one line per variable: {text}");
+    }
+
+    /// The stand's file against ours, by name; no value is in what comes out.
+    #[test]
+    fn a_stands_env_file_is_compared_by_name() {
+        let ours = render(&[pair("A", "1"), pair("B", "two words"), pair("NEW", "x")]);
+        let diff = FileDiff::new(".env", &ours, Some("# by hand\nexport B=\"two words\"\nA=2\nA=0\nOLD=y\n")).unwrap();
+        assert_eq!(diff.state, FileState::Differs);
+        assert_eq!(diff.changes(), "add NEW · update A · remove OLD");
+        // The order, the comments and the quotes are not the variables.
+        let same = FileDiff::new(".env", &ours, Some("NEW=x\nB='two words'\n# note\nA=1\n")).unwrap();
+        assert_eq!((same.state, same.changes().as_str()), (FileState::Same, ""));
+        let first = FileDiff::new(".env", &ours, None).unwrap();
+        assert_eq!((first.state, first.added.len()), (FileState::Missing, 3));
+        let error = FileDiff::new("/srv/.env", &ours, Some("A=1\nnot a line\n")).unwrap_err().to_string();
+        assert_eq!(error, "/srv/.env on the server does not read");
     }
 
     /// A value is cut between characters, and every piece fits an entry.

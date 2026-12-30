@@ -51,7 +51,7 @@ Recent
   42m ago  deploy         admin -> dev (142 files)
 ```
 
-- **Apps** - every app, the server it is bound to, and the address to open it at: the [front door](/turnout/reference/gateway/#the-front-door) while the gateway runs, the app's own gateway port otherwise. The spare port is the way in when the door is shut, with the variable that carries it to the app. A path that goes to [another server](/turnout/reference/use/#one-path-another-stand) has a line of its own under its app.
+- **Apps** - every app, the server it is bound to, and the address to open it at: the [front door](/turnout/reference/gateway/#the-front-door) while the gateway runs, the app's own gateway port otherwise. The spare port is the way in when the door is shut, with the variable that carries it to the app. A path that goes to [another server](/turnout/reference/use/#one-path-another-stand) has a line of its own under its app. The [variables](/turnout/reference/env/) the app has for that server are counted at the end.
 - **Groups** - each [group](/turnout/reference/group/) and where its members point.
 - **Gateway** - whether it runs, its door, and the [signals](/turnout/concepts/gateway/#when-a-stand-misbehaves) it has up: a stand that answers 502 or nothing, a session the stand refused. A signal stays until the gateway sees the opposite, and goes by itself.
 - **Jobs** - the [jobs](/turnout/reference/ps/) of your apps that are running right now, in the background or in other terminals.

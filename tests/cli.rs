@@ -5525,6 +5525,45 @@ fn the_doctor_checks_a_session_by_asking_the_stand_again() {
     wait_until("the session signal", || signals(dir.path()).iter().any(|s| s["kind"] == "session_expired"));
 }
 
+/// The names of an app's variables are in a file, their values in the
+/// keyring: a data directory copied to another machine has the first without
+/// the second, and `dev` stops there. The doctor says so before, `app show`
+/// and `status` say how many there are.
+#[test]
+fn the_doctor_finds_a_variable_whose_value_is_gone() {
+    let (dir, project) = workspace();
+    add_staging(dir.path());
+    turnout(dir.path()).args(["app", "add", "myapp", "--path"]).arg(&project).assert().success();
+    turnout(dir.path()).args(["use", "myapp", "staging", "--no-check"]).assert().success();
+    turnout(dir.path())
+        .args(["env", "set", "API_KEY=one", "TOKEN=two", "--app", "myapp", "--server", "staging"])
+        .assert()
+        .success();
+    let (view, _) = doctor_json(dir.path(), &[]);
+    let check = a_check(&view, "variables", Some("myapp"));
+    assert_eq!(
+        (&check["state"], &check["message"]),
+        (&"ok".into(), &"2 variables for staging, in the keyring".into())
+    );
+    assert_eq!(status_json(dir.path())["apps"][0]["variables"]["staging"], 2);
+    assert!(stdout_of(dir.path(), &["status"]).contains("2 variables"));
+    assert!(stdout_of(dir.path(), &["app", "show", "myapp"]).contains("Vars:     2 for staging"));
+
+    let store = dir.path().join("insecure-secrets.json");
+    let mut secrets: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+    secrets.retain(|account, _| !account.contains("TOKEN"));
+    std::fs::write(&store, serde_json::to_string(&secrets).unwrap()).unwrap();
+    let (view, code) = doctor_json(dir.path(), &[]);
+    assert_eq!(code, Some(1));
+    let check = a_check(&view, "variables", Some("myapp"));
+    assert_eq!(check["state"], "fail", "{check:#}");
+    assert!(
+        check["message"].as_str().unwrap().contains("1 of its 2 variables for staging: TOKEN"),
+        "{check:#}"
+    );
+    assert_eq!(check["fix"], "turnout env set TOKEN --app myapp --server staging");
+}
+
 /// `doctor --server` says where a deploy would stop: here, at the
 /// connection, since nothing answers on the SSH port.
 #[test]

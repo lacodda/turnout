@@ -508,6 +508,8 @@ pub struct AppView {
     pub server: Option<String>,
     /// The paths that go to another server than the rest, and to which.
     pub routes: BTreeMap<String, String>,
+    /// How many variables it has for each server (`turnout env`).
+    pub variables: BTreeMap<String, usize>,
     /// The app's name behind the front door: the address to open and share.
     pub address: String,
     /// The port the dev server listens on, once the first `dev` fixed it.
@@ -539,13 +541,18 @@ pub struct AppView {
 
 impl AppView {
     /// `door` is the front door's port, when the gateway has one open.
-    pub fn new(app: &App, state: &crate::model::State, door: Option<u16>) -> Self {
+    pub fn new(app: &App, state: &crate::model::State, variables: &[crate::envset::EnvSet], door: Option<u16>) -> Self {
         Self {
             name: app.name.clone(),
             path: app.path.clone(),
             path_exists: Path::new(&app.path).is_dir(),
             server: state.bindings.get(&app.name).cloned(),
             routes: state.routes.get(&app.name).cloned().unwrap_or_default(),
+            variables: variables
+                .iter()
+                .filter(|set| set.app == app.name)
+                .map(|set| (set.server.clone(), set.variables.len()))
+                .collect(),
             address: crate::front::address(&app.name, door.unwrap_or(crate::front::PORT)),
             dev_port: app.dev_port,
             gateway_port: app.gateway_port,
@@ -567,8 +574,9 @@ impl AppView {
 /// Every app as a view, in catalog order.
 pub fn views() -> Result<Vec<AppView>> {
     let state = store::load_state()?;
+    let variables = store::load_env()?;
     let door = front_door()?;
-    Ok(store::load_apps()?.iter().map(|app| AppView::new(app, &state, door)).collect())
+    Ok(store::load_apps()?.iter().map(|app| AppView::new(app, &state, &variables, door)).collect())
 }
 
 /// The port the running gateway's front door opened on, if it did.
@@ -603,7 +611,7 @@ fn list(format: Format) -> Result<()> {
 
 fn show(name: &str, format: Format) -> Result<()> {
     let apps = store::load_apps()?;
-    let app = AppView::new(find(&apps, name)?, &store::load_state()?, front_door()?);
+    let app = AppView::new(find(&apps, name)?, &store::load_state()?, &store::load_env()?, front_door()?);
     output::emit(format, &app, |app| {
         let mut lines = vec![app.name.clone(), format!("  Path:     {}", app.path)];
         if !app.path_exists {
@@ -636,6 +644,10 @@ fn show(name: &str, format: Format) -> Result<()> {
             None => "  Spare:    none - this app has no gateway port".to_string(),
         });
         lines.push(format!("  Env:      {} -> {}", app.env_var, app.env_file));
+        if !app.variables.is_empty() {
+            let kept: Vec<String> = app.variables.iter().map(|(server, count)| format!("{count} for {server}")).collect();
+            lines.push(format!("  Vars:     {} - `turnout env list --app {}`", kept.join(", "), app.name));
+        }
         if let Some(dist) = &app.dist {
             lines.push(format!("  Dist:     {dist}"));
         }

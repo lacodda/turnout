@@ -302,6 +302,23 @@ impl Session {
             .map(|bits| bits & 0o7777))
     }
 
+    /// A small text file of the server; `None` when it is not there.
+    pub fn read_text(&self, remote: &str) -> Result<Option<String>> {
+        let sftp = self.sftp()?;
+        self.runtime.block_on(async {
+            match sftp.metadata(remote).await {
+                Ok(metadata) if metadata.size.is_some_and(|size| size > TEXT_LIMIT) => {
+                    bail!("{remote} is larger than {} - not a file of settings", crate::progress::human_bytes(TEXT_LIMIT))
+                }
+                Ok(_) => {}
+                Err(russh_sftp::client::error::Error::Status(status)) if status.status_code == russh_sftp::protocol::StatusCode::NoSuchFile => return Ok(None),
+                Err(err) => return Err(err).with_context(|| format!("cannot look at {remote}")),
+            }
+            let bytes = sftp.read(remote).await.with_context(|| format!("cannot read {remote}"))?;
+            Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+        })
+    }
+
     /// Give a remote file the permission bits `mode`.
     pub fn set_mode(&self, remote: &str, mode: u32) -> Result<()> {
         let sftp = self.sftp()?;
@@ -467,6 +484,9 @@ impl Forwarder {
         let _ = self.handle.disconnect(russh::Disconnect::ByApplication, "", "").await;
     }
 }
+
+/// The most [`Session::read_text`] takes into memory.
+const TEXT_LIMIT: u64 = 1024 * 1024;
 
 /// Create one remote directory, tolerating only "already exists".
 /// Create `remote`; `true` when this made it, `false` when it was there.
@@ -845,7 +865,7 @@ pub(crate) mod tests {
     /// a counter of how many times the SFTP subsystem was opened.
     pub(crate) struct Stand {
         port: u16,
-        root: tempfile::TempDir,
+        pub(crate) root: tempfile::TempDir,
         subsystem_opens: Arc<AtomicUsize>,
         /// How many bytes of a file SFTP takes before it refuses to write;
         /// unlimited until a test says otherwise.
@@ -1245,16 +1265,31 @@ pub(crate) mod tests {
             Ok(Version::new())
         }
 
-        async fn open(&mut self, id: u32, filename: String, _pflags: OpenFlags, _attrs: FileAttributes) -> Result<Handle, Self::Error> {
+        async fn open(&mut self, id: u32, filename: String, pflags: OpenFlags, _attrs: FileAttributes) -> Result<Handle, Self::Error> {
+            let writes = pflags.contains(OpenFlags::WRITE);
             let file = std::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
+                .read(!writes)
+                .create(writes)
+                .write(writes)
+                .truncate(writes)
                 .open(self.resolve(&filename))
                 .map_err(|_| StatusCode::Failure)?;
             let handle = SftpHandle::from(filename);
             self.files.insert(handle.clone(), file);
             Ok(Handle { id, handle })
+        }
+
+        async fn read(&mut self, id: u32, handle: SftpHandle, offset: u64, len: u32) -> Result<russh_sftp::protocol::Data, Self::Error> {
+            use std::io::Read;
+            let file = self.files.get_mut(&handle).ok_or(StatusCode::Failure)?;
+            let mut data = Vec::new();
+            file.seek(SeekFrom::Start(offset))
+                .and_then(|_| file.take(u64::from(len)).read_to_end(&mut data))
+                .map_err(|_| StatusCode::Failure)?;
+            if data.is_empty() {
+                return Err(StatusCode::Eof);
+            }
+            Ok(russh_sftp::protocol::Data { id, data })
         }
 
         async fn write(&mut self, id: u32, handle: SftpHandle, offset: u64, data: Vec<u8>) -> Result<Status, Self::Error> {
@@ -1845,6 +1880,20 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(stand.root.path().join("b.txt")).expect("b.txt arrived"), b"beta");
         // The v0.10.1 fix: one SFTP subsystem per session, however many files.
         assert_eq!(stand.subsystem_opens.load(Ordering::SeqCst), 1, "the SFTP subsystem is opened once and shared");
+    }
+
+    /// A file of settings is read whole, one that is not there is no error,
+    /// and one that is no settings file is refused before it is fetched.
+    #[test]
+    fn a_text_file_is_read_and_a_missing_one_is_none() {
+        let stand = Stand::spawn();
+        let session = stand.session();
+        std::fs::write(stand.root.path().join(".env"), "A=1\nB=\u{44f}\n").unwrap();
+        assert_eq!(session.read_text("/.env").unwrap().as_deref(), Some("A=1\nB=\u{44f}\n"));
+        assert_eq!(session.read_text("/nowhere/.env").unwrap(), None);
+        std::fs::write(stand.root.path().join("dump"), vec![b'x'; TEXT_LIMIT as usize + 1]).unwrap();
+        let error = session.read_text("/dump").unwrap_err().to_string();
+        assert!(error.contains("not a file of settings"), "{error}");
     }
 
     /// A loopback server that sends back whatever it is sent - what the

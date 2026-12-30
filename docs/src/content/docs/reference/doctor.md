@@ -57,6 +57,7 @@ turnout doctor --server [NAME] [--json]
 - **The dev port** - free, or held by the app's own running `dev`. Held by anything else - a dev server a closed terminal left behind, or one started by hand - it is named with its program and pid. A running `dev` whose server had to move to another port is a problem: the [front door](/turnout/reference/gateway/#the-front-door) still routes to the old one.
 - **The gateway port** - free while the gateway is stopped, listened on while it runs. A gateway started before the app got its port does not listen there.
 - **The dotenv file** - [`.env.development.local`](/turnout/guides/vite-dev-workflow/) says what the port says; no line further down sets the variable again (that line would win); the file is ignored by git and not committed. Git itself is asked, so `.git/info/exclude` and your global excludes count. A variable of the same name set in the shell, which would win over the file, is named too.
+- **Its variables** - the keyring holds the value of every variable [`turnout env`](/turnout/reference/env/) lists for the app, stand by stand. A data directory copied to another machine brings the names without the values, and `dev` and a deploy stop at the first one that is gone.
 
 **The gateway** - running and answering, its front door open (when it is closed, the processes holding ports 80 and 7000 are named), its control channel answering.
 
@@ -143,8 +144,9 @@ Everything a deploy to that server needs, asked as the account each [target](/tu
 - **each deploy directory** is writable for that account (or, when it does not exist yet, the parent a deploy would create it in), with the command that grants the right - `chown` on Linux, `icacls` on Windows;
 - **free space** there, against twice the size of the app's last build - the archive and the files unpacked from it sit side by side for a moment;
 - **the restart command** finds its programs as the deploy runs it - unattended, as that account, in the deploy directory - each command of a chain like `cd /srv/app && docker compose up -d` on its own, shell built-ins left out; and when it goes through `sudo`, sudo does not ask for a password - for that command: `sudo -n -l` is asked whether the command is allowed and which rules carry `NOPASSWD`, so a rule for the restart alone (`deploy ALL=NOPASSWD: /usr/bin/systemctl restart api`) passes. A command sudo allows under no `NOPASSWD` rule it shows is a warning rather than a failure, since a rule `sudo -l` spells another way (an alias, a `^...$` regular expression, which the doctor does not read) may still let it through. The command is taken apart the way the shell takes it apart, so `sudo -u "web ops" pm2 restart 'my app'` is asked about as written;
+- **the env file** of a [target that writes one](/turnout/reference/target/#env-file) says what [`turnout env`](/turnout/reference/env/) has - or which variables a deploy would add, update and remove, by name: what somebody edited there by hand goes with the next deploy;
 - **the web server** answers at the stand's address;
-- each target's app names a build directory.
+- each target's app names a build directory, and the keyring holds its variables for this server.
 
 The closing line names the step the first problem would stop a deploy at: `start`, `connect`, `upload` or `restart`.
 
@@ -174,7 +176,7 @@ Nothing on the server changes. The one write is a probe file, created and delete
 }
 ```
 
-`state` is `ok`, `info`, `warn` or `fail`; `check` is a stable word for each kind of check (`tools`, `keyring`, `dev_port`, `gateway_port`, `env_file`, `tunnel`, `stand`, `session`, `credential`, `sshd`, `sign_in`, `writable`, `disk`, `restart`, `web`, ...); `subject` is the app, server, credential, path or target the line is about. With `--server`, `server` is its name and `deploy_stops_at` the step.
+`state` is `ok`, `info`, `warn` or `fail`; `check` is a stable word for each kind of check (`tools`, `keyring`, `dev_port`, `gateway_port`, `env_file`, `variables`, `tunnel`, `stand`, `session`, `credential`, `sshd`, `sign_in`, `writable`, `disk`, `restart`, `stand_env`, `web`, ...); `subject` is the app, server, credential, path or target the line is about. With `--server`, `server` is its name and `deploy_stops_at` the step.
 
 ```bash
 turnout doctor --json | jq -r '.checks[] | select(.state == "fail") | "\(.subject): \(.message)"'

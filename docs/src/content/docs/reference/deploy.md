@@ -117,12 +117,15 @@ turnout deploy myapp-prod --diff
 │  update: index.html, assets/index-3f2a.js, assets/vendor-91bc.js, ..., and 26 more
 │  add:    assets/report-77de.js, assets/report-77de.css
 │  2 files on the server are not in the build - they stay (--clear removes them)
+│  env file /var/www/myapp/.env: add NEW_FLAG · update API_KEY · remove DEBUG
 └ Nothing was written - deploy without --diff to make these changes
 ```
 
 Builds as a deploy would (unless `--no-build`), then compares the build with what the server has - the comparison every deploy makes before it sends anything - and stops. The answer comes from the files on the server themselves, not from a list turnout keeps: one written by the last deploy would be wrong the first time someone edited a file on the server by hand. Every file and its size come back in one pass, and only the files that could be the same - same path, same size - are hashed (SHA-256) on both sides, so a deploy directory full of uploads or a database volume does not slow the comparison down.
 
-With `--clear`, files on the server that the build lacks are counted as removed. A server with neither `sha256sum` nor `shasum` is compared by size, and the report says so. `--json` prints the same comparison for a script: one object per target with `added`, `updated`, `unchanged`, `extra`, `delta` (bytes) and `compared` (`content` or `size`).
+A target's [env file](/turnout/reference/target/#env-file) has a line of its own: the deploy writes it whole from [`turnout env`](/turnout/reference/env/), so what would be added, updated and removed is named by variable - never by value - before a line somebody wrote there by hand is gone. It is not among the files the build does not have, and `--clear` leaves it.
+
+With `--clear`, files on the server that the build lacks are counted as removed. A server with neither `sha256sum` nor `shasum` is compared by size, and the report says so. `--json` prints the same comparison for a script: one object per target with `added`, `updated`, `unchanged`, `extra`, `delta` (bytes), `compared` (`content` or `size`) and `env_file` - its `state` (`same`, `differs`, `missing`) with the names `added`, `updated` and `removed`, or `null` for a target without one.
 
 ## The app's variables
 

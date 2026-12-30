@@ -297,7 +297,10 @@ fn compare(plan: &Plan, remote: &BTreeMap<String, u64>, same: impl Fn(&str) -> b
 }
 
 /// Ask the server and sort what the build would change.
-pub fn diff(remote: &impl Remote, dialect: Dialect, dir: &str, plan: &Plan, clear: bool) -> Result<Diff> {
+///
+/// `apart` is a file in the directory the deploy writes on its own, the env
+/// file: the build does not have it, and it is not one to call left over.
+pub fn diff(remote: &impl Remote, dialect: Dialect, dir: &str, plan: &Plan, clear: bool, apart: Option<&str>) -> Result<Diff> {
     let listing = String::from_utf8_lossy(&remote.exec_bytes(&listing_command(dialect, dir))?).into_owned();
     let files = match read_listing(&listing)? {
         Listing::Missing => {
@@ -305,7 +308,12 @@ pub fn diff(remote: &impl Remote, dialect: Dialect, dir: &str, plan: &Plan, clea
             diff.first = true;
             return Ok(diff);
         }
-        Listing::Files(files) => files,
+        Listing::Files(mut files) => {
+            if let Some(apart) = apart.filter(|apart| !plan.entries.iter().any(|entry| entry.relative == *apart)) {
+                files.remove(apart);
+            }
+            files
+        }
     };
     let candidates: Vec<&crate::artifact::Entry> = plan.entries.iter().filter(|entry| files.get(&entry.relative) == Some(&entry.size)).collect();
     let paths: Vec<&str> = candidates.iter().map(|entry| entry.relative.as_str()).collect();
@@ -404,6 +412,26 @@ mod tests {
         assert!(cleared.lines()[0].ends_with("-144 B"), "{:?}", cleared.lines());
     }
 
+    /// The env file a deploy writes beside the build is not a file left over
+    /// from another one - unless the build has one of that name itself.
+    #[test]
+    fn a_file_the_deploy_writes_on_its_own_is_not_left_over() {
+        struct Says(&'static str);
+        impl Remote for Says {
+            fn exec_bytes(&self, _command: &str) -> Result<Vec<u8>> {
+                Ok(self.0.as_bytes().to_vec())
+            }
+        }
+        let (_root, plan) = plan_of(&[("index.html", "new")]);
+        let stand = Says("present\n7 ./index.html\n20 ./.env\n5 ./old.js\n");
+        let found = diff(&stand, Dialect::Posix, "/srv/app", &plan, true, Some(".env")).unwrap();
+        assert_eq!(found.extra, ["old.js"]);
+        assert_eq!(found.delta, (3 - 7) - 5, "and its bytes are not among those removed");
+        let (_root, plan) = plan_of(&[("index.html", "new"), (".env", "A=1")]);
+        let found = diff(&stand, Dialect::Posix, "/srv/app", &plan, true, Some(".env")).unwrap();
+        assert_eq!(found.updated, [".env", "index.html"]);
+    }
+
     /// Same size is not same content: only the hash says unchanged.
     #[test]
     fn a_same_size_edit_is_an_update() {
@@ -447,7 +475,7 @@ mod tests {
         std::fs::write(site.join("stray.txt"), "left over").unwrap();
         let dir = site.display().to_string();
 
-        let diff = diff(&session, dialect, &dir, &plan, false).unwrap();
+        let diff = diff(&session, dialect, &dir, &plan, false, None).unwrap();
         assert_eq!(diff.compared, Compared::Content, "{diff:?}");
         assert_eq!(diff.updated, vec!["index.html"], "same size, other content: {diff:?}");
         assert_eq!(diff.added, vec!["assets/c.js"], "{diff:?}");
@@ -456,7 +484,7 @@ mod tests {
         assert!(!diff.first);
 
         let missing = server.path().join("not-yet").display().to_string();
-        let first = super::diff(&session, dialect, &missing, &plan, false).unwrap();
+        let first = super::diff(&session, dialect, &missing, &plan, false, None).unwrap();
         assert!(first.first && first.added.len() == 3, "{first:?}");
     }
 }
