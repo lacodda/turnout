@@ -686,6 +686,7 @@ mod tests {
                 port: 51234,
                 token: "0f".repeat(32),
             }),
+            version: Some("1.9.0".to_string()),
         };
         let command = Work::Command {
             app: "myapp".into(),
