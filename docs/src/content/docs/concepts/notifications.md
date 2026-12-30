@@ -8,6 +8,7 @@ A job in your terminal speaks there. A [job in the background](/turnout/concepts
 | What happened | The notification | A click opens |
 | --- | --- | --- |
 | A dev server (or any `run` command) came up | `myapp is ready` - its address and how long it took | The address: the app's front door, or the one the server printed |
+| The servers of one [`turnout up`](/turnout/reference/up/) all came up | `front is up` - their names and how long it took, once for all of them | The first app's address; a button per app |
 | A build, test, lint or custom command finished | `myapp build finished` - how long it took | Its log |
 | A deploy went out | `myapp deployed` - the stand and how long it took | The stand's address |
 | A [group](/turnout/reference/consist/) went out as one | `front deployed` - how long it took | Its log |

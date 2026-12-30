@@ -4322,6 +4322,103 @@ fn a_background_server_says_where_it_answers_and_stop_is_silent() {
     assert_eq!(toasts(dir.path()).len(), 1, "a stopped job sent more: {:#?}", toasts(dir.path()));
 }
 
+/// A group of two servers that say where they answer, and a package with
+/// nothing to serve; `api` is what the API's dev command does instead.
+fn a_group_of_servers(dir: &std::path::Path, project: &std::path::Path, api: &str) {
+    let serve = |port: u16| format!("echo Server listening on http://localhost:{port} && {}", pause_for(40));
+    for (app, command) in [
+        ("web", format!("dev={}", serve(5561))),
+        ("api", format!("dev={}", if api.is_empty() { serve(5562) } else { api.to_string() })),
+        ("docs", "build=echo built".to_string()),
+    ] {
+        let home = project.join(app);
+        std::fs::create_dir_all(&home).unwrap();
+        turnout(dir)
+            .args(["app", "add", app, "--path"])
+            .arg(&home)
+            .args(["--command", &command])
+            .assert()
+            .success();
+    }
+    turnout(dir)
+        .args(["group", "add", "front", "--app", "web", "--app", "api", "--app", "docs"])
+        .assert()
+        .success();
+}
+
+/// One command brings up every server of the group and waits until each
+/// answers; the group is one piece of news, not one per app. A second `up`
+/// starts nothing twice, and `down` stops them all.
+#[test]
+fn a_group_comes_up_and_goes_down_with_one_command() {
+    let (dir, project) = workspace();
+    a_group_of_servers(dir.path(), &project, "");
+    let _web = StopsJob::new(dir.path(), "web", "dev");
+    let _api = StopsJob::new(dir.path(), "api", "dev");
+    // The only group there is, so it needs no name.
+    let out = stdout_of(dir.path(), &["up"]);
+    assert!(out.contains("front:"), "{out}");
+    assert_eq!(out.matches("  in ").count(), 2, "both answered: {out}");
+    assert!(predicate::str::is_match(r"docs\s+has no dev command - left out").unwrap().eval(&out), "{out}");
+    let ps = stdout_of(dir.path(), &["ps"]);
+    assert_eq!(ps.matches("ready (bg)").count(), 2, "{ps}");
+
+    let sent = toasts_eventually(dir.path(), 1);
+    assert_eq!(sent[0]["title"], "front is up", "{sent:#?}");
+    assert_eq!(sent[0]["buttons"].as_array().unwrap().len(), 2, "{sent:#?}");
+
+    let again = stdout_of(dir.path(), &["up", "front"]);
+    assert_eq!(again.matches("was up already").count(), 2, "{again}");
+
+    turnout(dir.path())
+        .arg("down")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Stopped web dev").and(predicate::str::contains("Stopped api dev")));
+    assert_eq!(stdout_of(dir.path(), &["down"]).trim(), "No group is up.");
+    assert_eq!(toasts(dir.path()).len(), 1, "one for the group, whatever came after: {:#?}", toasts(dir.path()));
+}
+
+/// A server of the group that dies says so with its output, and the exit
+/// code says the group is not up; the other one stays, and is told of.
+#[test]
+fn a_group_with_a_server_that_dies_is_not_up() {
+    let (dir, project) = workspace();
+    a_group_of_servers(dir.path(), &project, "echo error: no database && exit 3");
+    let _web = StopsJob::new(dir.path(), "web", "dev");
+    let _api = StopsJob::new(dir.path(), "api", "dev");
+    turnout(dir.path()).args(["up", "front"]).assert().failure().stderr(
+        predicate::str::contains("error: no database")
+            .and(predicate::str::contains("api of 'front' did not come up"))
+            .and(predicate::str::contains("turnout down front")),
+    );
+    let ps = stdout_of(dir.path(), &["ps"]);
+    assert!(predicate::str::is_match(r"web dev\s+ready \(bg\)").unwrap().eval(&ps), "{ps}");
+    let sent = toasts_eventually(dir.path(), 1);
+    assert_eq!(sent.len(), 1, "{sent:#?}");
+    assert_eq!(sent[0]["title"], "api failed", "the news is the one that is missing: {sent:#?}");
+}
+
+/// What can be known to be in the way is found before the first server
+/// starts: half a group is a front end with nothing behind it.
+#[test]
+fn a_group_with_something_in_the_way_does_not_start_at_all() {
+    let (dir, project) = workspace();
+    a_group_of_servers(dir.path(), &project, "");
+    std::fs::remove_dir_all(project.join("api")).unwrap();
+    turnout(dir.path())
+        .args(["up", "front"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("nothing of 'front' was started"));
+    assert!(stdout_of(dir.path(), &["ps"]).contains("No jobs"));
+    turnout(dir.path())
+        .args(["up", "docs"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("has a dev command"));
+}
+
 /// The supervisor reads the mark `stop` leaves before it signals: on Windows
 /// the tree goes in no particular order, and a child that died before its
 /// supervisor let the supervisor report an end nobody asked to hear about.

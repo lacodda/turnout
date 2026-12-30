@@ -103,6 +103,8 @@ turnout dev myapp --detach
 #   stop:   turnout stop myapp dev
 ```
 
+The servers of a whole group come up with one command: [`turnout up front`](/turnout/reference/up/).
+
 It watches for most of a second first, so a command that fails at once - a typo, a missing `node_modules` - comes back with its output and its exit code instead of a "runs in the background". `--open` still opens the page once the server is up, and a [notification](/turnout/concepts/notifications/) says so too - or says the build finished, or failed and why.
 
 To make the background the default for some commands, name them in `TURNOUT_DETACH` (`build,test`, or `all` - `build` covers every build type); `--foreground` keeps a single run here. See [always in the background](/turnout/concepts/background-jobs/#always-in-the-background). What runs is in [`turnout ps`](/turnout/reference/ps/), its output in [`turnout logs`](/turnout/reference/logs/), and [`turnout stop`](/turnout/reference/stop/) ends it with everything it started. `-d` and `-v` do not go together: a background job has no console to stream to - `logs -f` is its stream.

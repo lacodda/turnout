@@ -165,10 +165,23 @@ pub struct Detach<'a> {
     /// Sent to the background by the preference rather than by `--detach`,
     /// which the message has to say - nobody typed the flag.
     pub preferred: bool,
+    /// The apps it comes up together with: the last of them to answer says
+    /// so for all, instead of each for itself.
+    pub party: Option<&'a Party>,
 }
 
-/// Start a job in the background and return once it is running.
-pub fn detach(spec: Detach<'_>) -> Result<()> {
+/// Several servers started by one `turnout up`.
+#[derive(Clone, Debug)]
+pub struct Party {
+    /// The group, or the app, `up` was given.
+    pub name: String,
+    pub apps: Vec<String>,
+    /// Which `up` it was: a server that comes up is news once per run.
+    pub run: String,
+}
+
+/// Start a job's supervisor and return its pid once it has its record.
+pub(crate) fn spawn(spec: &Detach<'_>) -> Result<u32> {
     let key = registry::command_key(spec.app, spec.command);
     job::ensure_free(&key)?;
     let exe = std::env::current_exe().context("cannot locate the turnout binary")?;
@@ -192,6 +205,12 @@ pub fn detach(spec: Detach<'_>) -> Result<()> {
     if let Some(link) = &spec.link {
         command.args(["--link", link]);
     }
+    if let Some(party) = &spec.party {
+        command.args(["--party", &party.name, "--party-run", &party.run]);
+        for app in &party.apps {
+            command.args(["--party-app", app]);
+        }
+    }
     command.arg("--").args(&spec.program);
     // Set on the supervisor, inherited by the job: the same variables a
     // foreground run hands over.
@@ -208,7 +227,7 @@ pub fn detach(spec: Detach<'_>) -> Result<()> {
     let started = Instant::now();
     loop {
         if registry::load(&key)?.is_some_and(|entry| entry.pid == child.id()) {
-            break;
+            return Ok(child.id());
         }
         if let Some(status) = child.try_wait().context("cannot check on the background job")? {
             bail!("the background job exited before it started ({status}) - run it without --detach to see why");
@@ -219,32 +238,27 @@ pub fn detach(spec: Detach<'_>) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
 
+/// Start a job in the background and return once it is running.
+pub fn detach(spec: Detach<'_>) -> Result<()> {
+    let pid = spawn(&spec)?;
+    let key = registry::command_key(spec.app, spec.command);
     let title = format!("{} {}", spec.app, spec.command);
     let deadline = Instant::now() + GRACE;
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
-        let Some(entry) = registry::load(&key)?.filter(|entry| entry.pid == child.id()) else {
+        let Some(entry) = registry::load(&key)?.filter(|entry| entry.pid == pid) else {
             break;
         };
-        let Some(ended) = entry.ended else { continue };
+        let Some(ended) = &entry.ended else { continue };
         let exit = ended.exit();
         if exit == Exit::Code(0) {
             println!("{title} finished at once - see its output with `turnout logs {title}`");
             return Ok(());
         }
         // The output is what a failure is for; the whole point of watching.
-        // Read from the copy kept aside: it is the one that will still say
-        // this after the next run.
-        if let Some(log) = &entry.log {
-            let kept = registry::failed_log(log);
-            let log = if kept.is_file() { &kept } else { log };
-            let mut stderr = std::io::stderr().lock();
-            for line in tail(log, job::TAIL_LINES)? {
-                let _ = writeln!(stderr, "{line}");
-            }
-            let _ = writeln!(stderr, "full output: {}", log.display());
-        }
+        replay(&entry)?;
         eprintln!("error: {title} failed at once ({})", exit.describe());
         std::process::exit(exit.code().filter(|code| *code != 0).unwrap_or(1));
     }
@@ -252,15 +266,30 @@ pub fn detach(spec: Detach<'_>) -> Result<()> {
     crate::journal::record("job.detach", Some(spec.app), None, Some(spec.command));
     if spec.preferred {
         println!(
-            "{title} runs in the background (pid {}) - {PREFER_ENV} covers '{}'; --foreground keeps it here",
-            child.id(),
+            "{title} runs in the background (pid {pid}) - {PREFER_ENV} covers '{}'; --foreground keeps it here",
             spec.command
         );
     } else {
-        println!("{title} runs in the background (pid {})", child.id());
+        println!("{title} runs in the background (pid {pid})");
     }
     println!("  output: turnout logs {title} -f");
     println!("  stop:   turnout stop {title}");
+    Ok(())
+}
+
+/// Print the end of a failed job's output, and where the rest is.
+///
+/// Read from the copy kept aside: it is the one that will still say this
+/// after the next run.
+pub(crate) fn replay(entry: &Entry) -> Result<()> {
+    let Some(log) = &entry.log else { return Ok(()) };
+    let kept = registry::failed_log(log);
+    let log = if kept.is_file() { &kept } else { log };
+    let mut stderr = std::io::stderr().lock();
+    for line in tail(log, job::TAIL_LINES)? {
+        let _ = writeln!(stderr, "{line}");
+    }
+    let _ = writeln!(stderr, "full output: {}", log.display());
     Ok(())
 }
 
@@ -276,6 +305,7 @@ pub struct Supervised {
     pub itself: bool,
     pub program: Vec<String>,
     pub link: Option<String>,
+    pub party: Option<Party>,
 }
 
 /// The supervisor: `turnout job-run`, what [`detach`] spawns.
@@ -301,6 +331,7 @@ pub fn supervise(spec: Supervised) -> Result<()> {
         let open = spec.open.then(|| crate::commands::exec::opener(front_door.clone()));
         let (app, command, dir, log) = (spec.app.clone(), spec.command.clone(), spec.dir.clone(), log.clone());
         let was_ready = Arc::clone(&was_ready);
+        let party = spec.party.clone();
         let on_ready: job::OnReady = Box::new(move |address, elapsed| {
             was_ready.store(true, Ordering::SeqCst);
             if let Some(open) = open {
@@ -310,9 +341,17 @@ pub fn supervise(spec: Supervised) -> Result<()> {
                 log: log.as_deref(),
                 dir: &dir,
             };
-            notify::show(&notify::ready(&app, &command, address.as_deref(), elapsed, &places))
-                .err()
-                .map(|err| format!("cannot show the notification: {err:#}"))
+            let toast = match &party {
+                None => notify::ready(&app, &command, address.as_deref(), elapsed, &places),
+                // The servers of one `up` are one piece of news: the last to
+                // come up tells it.
+                Some(party) => match party.all_up() {
+                    Ok(Some(addresses)) => notify::up(&party.name, &addresses, elapsed),
+                    Ok(None) => return None,
+                    Err(err) => return Some(format!("cannot see whether all of {} is up: {err:#}", party.name)),
+                },
+            };
+            notify::show(&toast).err().map(|err| format!("cannot show the notification: {err:#}"))
         });
         job::Ready {
             app: &spec.app,
@@ -362,6 +401,29 @@ pub fn supervise(spec: Supervised) -> Result<()> {
     }
     notify::settle();
     std::process::exit(code);
+}
+
+impl Party {
+    /// The address of every app of the party, once all of them are up - to
+    /// one of them, however many ask.
+    ///
+    /// Each writes down that it is up before it asks, so the last one to do
+    /// so sees them all; two at the same moment both do, and the first to
+    /// claim the run gets the answer.
+    fn all_up(&self) -> Result<Option<Vec<(String, Option<String>)>>> {
+        let apps = store::load_apps()?;
+        let gateway = registry::gateway()?;
+        let mut addresses = Vec::new();
+        for app in &self.apps {
+            match registry::load(&registry::command_key(app, "dev"))? {
+                Some(entry) if entry.is_running() && entry.ready.is_some() => {
+                    addresses.push((app.clone(), reach(&entry, &apps, gateway.as_ref()).1));
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(registry::first_to_tell(&self.name, &self.run)?.then_some(addresses))
+    }
 }
 
 /// The notification for a job that ended with exit code 0.
@@ -552,7 +614,7 @@ fn describe_code(code: Option<i32>) -> String {
 /// Worked out when shown rather than stored: the door opens and closes with
 /// the gateway, and a dev server started before the gateway is still reachable
 /// through the door once it opens.
-fn reach(entry: &Entry, apps: &[crate::model::App], gateway: Option<&crate::model::Gateway>) -> (Option<u16>, Option<String>) {
+pub(crate) fn reach(entry: &Entry, apps: &[crate::model::App], gateway: Option<&crate::model::Gateway>) -> (Option<u16>, Option<String>) {
     match &entry.work {
         Work::Gateway { ports, front_port, .. } => (front_port.or_else(|| ports.keys().next().copied()), front_port.map(crate::front::door)),
         Work::Tunnel(route) => (Some(route.local_port), Some(route.local())),

@@ -185,6 +185,7 @@ impl Consist {
             // Several stands, and none of them is the group's.
             link: None,
             preferred,
+            party: None,
         })
     }
 

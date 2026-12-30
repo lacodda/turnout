@@ -445,6 +445,23 @@ pub(crate) fn lock_in(dir: &Path, key: &str) -> Result<Slot> {
     }
 }
 
+/// Whether nobody has told yet that `run` of `turnout up NAME` is up; whoever
+/// asks first is to tell it.
+///
+/// `up@NAME` is a key like a tunnel's: it holds an `@`, which no command's
+/// does, and what is kept under it is not a record - its name says so.
+pub fn first_to_tell(name: &str, run: &str) -> Result<bool> {
+    let dir = jobs_dir()?;
+    let key = format!("up@{name}");
+    let _slot = lock_in(&dir, &key)?;
+    let told = dir.join(format!("{key}.told"));
+    if std::fs::read_to_string(&told).is_ok_and(|last| last == run) {
+        return Ok(false);
+    }
+    std::fs::write(&told, run).with_context(|| format!("cannot write {}", told.display()))?;
+    Ok(true)
+}
+
 /// Write `entry` as the record of its slot, unless the slot's job is running.
 ///
 /// The look and the write under the slot's lock, as [`crate::job::Job`]

@@ -762,6 +762,7 @@ fn in_background(targets: &[Resolved], flags: &[&str], preferred: bool) -> Resul
         program: args,
         link: Some(first.address.clone()),
         preferred,
+        party: None,
     })
 }
 

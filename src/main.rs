@@ -127,6 +127,8 @@ fn main() {
             lines,
             failed,
         } => commands::jobs::logs(name, command, follow, lines, failed),
+        cli::Command::Up { name } => commands::up::up(name),
+        cli::Command::Down { name } => commands::up::down(name),
         cli::Command::Stop { name, command } => commands::jobs::stop(name, command),
         cli::Command::JobRun {
             app,
@@ -138,8 +140,12 @@ fn main() {
             open,
             itself,
             link,
+            party,
+            party_run,
+            party_app,
             program,
         } => commands::jobs::supervise(commands::jobs::Supervised {
+            party: party.zip(party_run).map(|(name, run)| commands::jobs::Party { name, apps: party_app, run }),
             app,
             command,
             dir,

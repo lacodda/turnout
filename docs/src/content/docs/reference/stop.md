@@ -18,6 +18,7 @@ Ends a running [job](/turnout/concepts/background-jobs/) and everything it start
 - **`APP`** - every running job of the app: its `dev`, a `storybook`, a deploy in progress.
 - **`APP COMMAND`** - that one: `turnout stop web storybook`.
 - **Nothing** - the app of the current directory.
+- **The dev servers of a group** - [`turnout down GROUP`](/turnout/reference/up/#down).
 - **`gateway`** - the gateway; the same as [`turnout gateway stop`](/turnout/reference/gateway/#start--stop).
 - **`tunnel NAME`** - that [tunnel](/turnout/reference/tunnel/), and **`tunnel`** alone every one; the same as [`turnout tunnel stop`](/turnout/reference/tunnel/#stop). An app that happens to be called `tunnel` keeps its jobs under the commands no tunnel is named after.
 

@@ -92,41 +92,55 @@ pub fn build(build_type: Option<String>, app_name: Option<String>, options: Opti
     run(&crate::model::build_command(build_type.as_deref()), app_name, options)
 }
 
-/// Run a named command of an app in its project directory.
-/// Exits with the child's exit code, so turnout is transparent in scripts.
-pub fn run(command_name: &str, app_name: Option<String>, options: Options) -> Result<()> {
-    let mut apps = store::load_apps()?;
-    let index = {
-        let app = resolve(&apps, app_name)?;
-        // A described app's commands are in its turnout.json.
-        app.ensure_readable()?;
-        apps.iter().position(|a| a.name == app.name).expect("resolved from the same list")
-    };
+/// A command of an app, ready to start: everything that can refuse it has
+/// been asked. A group is prepared whole before its first server starts.
+pub(crate) struct Launch {
+    pub app: String,
+    pub dir: std::path::PathBuf,
+    /// The command line, placeholders filled in.
+    pub line: String,
+    pub env: Vec<(String, String)>,
+    /// The dev port a `dev` runs on, and whether its command says so.
+    port: Option<u16>,
+    port_mentioned: bool,
+    /// The address to report when the server names none.
+    pub own: Option<String>,
+}
+
+/// Prepare `command_name` of an app: its port, its directory, its variables -
+/// and that nothing is in its way.
+pub(crate) fn prepare(apps: &mut [App], app_name: &str, command_name: &str, with: &[String]) -> Result<Launch> {
+    let index = apps
+        .iter()
+        .position(|app| app.name == app_name)
+        .ok_or_else(|| anyhow::anyhow!("no app named '{app_name}' - see `turnout app list`"))?;
+    // A described app's commands are in its turnout.json.
+    apps[index].ensure_readable()?;
+    let is_dev = command_name == "dev";
     // `dev` is where the app gets its port: fixed once, saved, and from then
     // on the front door knows where `{name}.localhost` goes.
-    if command_name == "dev" && apps[index].dev_port.is_none() {
-        let Some(port) = crate::front::dev_port_for(&apps, &apps[index].name) else {
+    if is_dev && apps[index].dev_port.is_none() {
+        let Some(port) = crate::front::dev_port_for(apps, &apps[index].name) else {
             bail!(
                 "{} for a dev server - pin one with `turnout app edit {} --dev-port PORT`",
-                crate::front::why_none_is_free(crate::front::DEV_PORTS, &apps),
+                crate::front::why_none_is_free(crate::front::DEV_PORTS, apps),
                 apps[index].name
             );
         };
         apps[index].dev_port = Some(port);
-        store::save_apps(&apps)?;
+        store::save_apps(apps)?;
     }
     let app = &apps[index];
     let Some(command_line) = app.commands.get(command_name) else {
         return Err(missing_command(app, command_name));
     };
     let dir = crate::utils::project_dir(Path::new(&app.path))?;
-    let command_line = crate::envfile::substitute(command_line, app)?;
+    let line = crate::envfile::substitute(command_line, app)?;
     // Before a single line is printed: a job that is already running is the
     // whole answer, and the port notes below would only bury it.
     job::ensure_free(&crate::registry::command_key(&app.name, command_name))?;
-    if command_name == "dev"
-        && let Some(port) = app.dev_port
-    {
+    let port = app.dev_port.filter(|_| is_dev);
+    if let Some(port) = port {
         clear_dev_port(&app.name, port)?;
     }
     // The gateway address rides along as a variable for `dev` and for any
@@ -135,13 +149,56 @@ pub fn run(command_name: &str, app_name: Option<String>, options: Options) -> Re
     //
     // The app's own variables go first: what turnout sets itself - the
     // gateway's address, the dev port - is this machine's, and wins a name.
-    let variables = stand_variables(app, command_name, &options.with)?;
-    let mut env: Vec<(&str, String)> = variables.iter().map(|(name, value)| (name.as_str(), value.clone())).collect();
+    let mut env = stand_variables(app, command_name, with)?;
     if !finishes(command_name)
         && let Some(url) = app.gateway_url()
     {
-        env.push((app.gateway_env_name(), url));
+        env.push((app.gateway_env_name().to_string(), url));
     }
+    if let Some(port) = port {
+        env.push(("PORT".to_string(), port.to_string()));
+    }
+    Ok(Launch {
+        app: app.name.clone(),
+        dir,
+        port,
+        port_mentioned: port.is_some_and(|port| line.contains(&port.to_string()) || command_line.contains("{port}")),
+        own: app.dev_port.map(|port| format!("http://localhost:{port}")),
+        line,
+        env,
+    })
+}
+
+impl Launch {
+    /// Say what is about to run and where it will answer; `door` is the port
+    /// of the gateway's front door, when it is open.
+    ///
+    /// Status goes to stderr so the command's own stdout stays clean for pipes.
+    /// Under a loader it is the one line that says what is being run at all.
+    pub fn announce(&self, door: Option<u16>) {
+        let app = &self.app;
+        eprintln!("[{app}] {}", self.line);
+        let Some(port) = self.port else { return };
+        match door {
+            Some(front) => eprintln!("[{app}] {} -> dev server port {port}", crate::front::address(app, front)),
+            None => eprintln!("[{app}] dev server port {port} (PORT, {{port}}) - start the gateway for http://{app}.localhost"),
+        }
+        if !self.port_mentioned {
+            eprintln!("[{app}] note: the dev command does not mention {{port}} - a server that ignores PORT stays on its own port");
+        }
+    }
+
+    pub fn env(&self) -> Vec<(&str, String)> {
+        self.env.iter().map(|(name, value)| (name.as_str(), value.clone())).collect()
+    }
+}
+
+/// Run a named command of an app in its project directory.
+/// Exits with the child's exit code, so turnout is transparent in scripts.
+pub fn run(command_name: &str, app_name: Option<String>, options: Options) -> Result<()> {
+    let mut apps = store::load_apps()?;
+    let app_name = resolve(&apps, app_name)?.name.clone();
+    let launch = prepare(&mut apps, &app_name, command_name, &options.with)?;
     // A long-running server gets the ready detector; a command that finishes
     // gets a spinner and its elapsed time. `run` is the open case: a custom
     // command is as likely to be `storybook` as `codegen`, and waiting for a
@@ -156,57 +213,37 @@ pub fn run(command_name: &str, app_name: Option<String>, options: Options) -> Re
     let is_command = |name: &str| apps.iter().any(|app| app.commands.contains_key(name));
     let placement = crate::commands::jobs::placement(command_name, options.console, mode, &is_command);
 
-    // Status goes to stderr so the command's own stdout stays clean for pipes.
-    // Under a loader it is the one line that says what is being run at all.
-    eprintln!("[{}] {command_line}", app.name);
     let door = crate::registry::gateway()?.and_then(|gateway| gateway.front_port);
-    if command_name == "dev"
-        && let Some(port) = app.dev_port
-    {
-        env.push(("PORT", port.to_string()));
-        match door {
-            Some(front) => eprintln!("[{}] {} -> dev server port {port}", app.name, crate::front::address(&app.name, front)),
-            None => eprintln!(
-                "[{}] dev server port {port} (PORT, {{port}}) - start the gateway for http://{}.localhost",
-                app.name, app.name
-            ),
-        }
-        if !command_line.contains(&port.to_string()) && !app.commands["dev"].contains("{port}") {
-            eprintln!(
-                "[{}] note: the dev command does not mention {{port}} - a server that ignores PORT stays on its own port",
-                app.name
-            );
-        }
-    }
+    launch.announce(door);
     if options.open && !long_running {
         // Not an error: the flag is harmless here, and refusing `turnout build
         // --open` would only make a habit of typing it a failure.
-        eprintln!("[{}] note: --open waits for a server to come up; '{command_name}' is not one", app.name);
+        eprintln!("[{}] note: --open waits for a server to come up; '{command_name}' is not one", app_name);
     }
 
-    let label = label_for(command_name, &app.name);
-    let own = app.dev_port.map(|port| format!("http://localhost:{port}"));
+    let label = label_for(command_name, &app_name);
     if placement.detached() {
         return crate::commands::jobs::detach(crate::commands::jobs::Detach {
-            app: &app.name,
+            app: &app_name,
             command: command_name,
-            dir: &dir,
-            env: &env,
+            dir: &launch.dir,
+            env: &launch.env(),
             label: &label,
             ready: long_running,
-            own,
+            own: launch.own.clone(),
             open: options.open && long_running,
             itself: false,
-            program: vec![command_line],
+            program: vec![launch.line.clone()],
             link: None,
+            party: None,
             preferred: placement == crate::commands::jobs::Placement::Preferred,
         });
     }
-    let front_door = door.map(|front| crate::front::address(&app.name, front));
+    let front_door = door.map(|front| crate::front::address(&app_name, front));
     let ready = long_running.then(|| job::Ready {
-        app: &app.name,
+        app: &app_name,
         door: front_door.clone(),
-        own,
+        own: launch.own.clone(),
         patience: ready_patience(),
         // The browser opens the moment the server answers, not a poll later:
         // the detector is the only thing in the process that knows when that
@@ -215,8 +252,8 @@ pub fn run(command_name: &str, app_name: Option<String>, options: Options) -> Re
         // that is exactly why `run` carries the flag too.
         on_ready: options.open.then(|| opener(front_door)),
     });
-    let mut job = job::Job::claim(&app.name, command_name, false)?;
-    let outcome = job::run(job::Program::Shell(&command_line), &dir, &env, mode, &label, &mut job, ready)?;
+    let mut job = job::Job::claim(&app_name, command_name, false)?;
+    let outcome = job::run(job::Program::Shell(&launch.line), &launch.dir, &launch.env(), mode, &label, &mut job, ready)?;
 
     // 130 is the conventional "interrupted" exit; the raw Windows status for
     // Ctrl+C is a negative NTSTATUS nobody's scripts check for.

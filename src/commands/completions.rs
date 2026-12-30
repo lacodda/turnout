@@ -63,6 +63,10 @@ _turnout_dynamic() {
             # `use TARGET SERVER`: first word is an app or a group, second a server.
             if [[ ${COMP_CWORD} -eq 2 ]]; then kind="bindable"; else kind="servers"; fi
             ;;
+        up|down)
+            # A group, or an app alone.
+            [[ ${COMP_CWORD} -eq 2 ]] && kind="bindable"
+            ;;
         dev|build|test|lint|deploy-setup)
             [[ ${COMP_CWORD} -eq 2 ]] && kind="apps"
             ;;

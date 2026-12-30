@@ -1,6 +1,6 @@
 ---
 title: "group"
-description: App groups - switch a whole contour with one command, deploy it as one, and take it back as one.
+description: App groups - switch a whole contour with one command, start its servers with another, deploy it and take it back as one.
 sidebar:
   order: 6.5
 ---
@@ -14,6 +14,7 @@ A **group** is a named set of apps, for the two things done to all of them at on
 ```bash
 turnout use contour staging        # every app in the group now points at staging
 turnout consist contour@staging    # every app in the group deployed, or none
+turnout up contour                 # every dev server of the group, in the background
 ```
 
 `use` accepts a group name anywhere an app name works; each member's server allow-list is validated before anything is bound, so the switch is all-or-nothing. [`consist`](/turnout/reference/consist/) - `deploy --group` - sends each app to its target `APP-staging`, in the order the group has them, and takes back what went out when one fails.

@@ -126,7 +126,7 @@ fn back(name: &str, apps: &[App], groups: &[Group], servers: &[Server], state: &
 }
 
 /// The apps NAME stands for: the app itself, or every member of the group.
-fn members<'a>(name: &str, apps: &'a [App], groups: &[Group]) -> Result<Vec<&'a App>> {
+pub(crate) fn members<'a>(name: &str, apps: &'a [App], groups: &[Group]) -> Result<Vec<&'a App>> {
     if let Some(app) = apps.iter().find(|a| a.name == name) {
         return Ok(vec![app]);
     }

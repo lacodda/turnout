@@ -242,6 +242,16 @@ pub enum Command {
         #[arg(long, conflicts_with = "follow")]
         failed: bool,
     },
+    /// Start the dev servers of a whole group in the background, and wait until they answer
+    Up {
+        /// Group or app name; the only group when omitted, or picked interactively
+        name: Option<String>,
+    },
+    /// Stop the dev servers of a whole group
+    Down {
+        /// Group or app name; the group that is up when omitted
+        name: Option<String>,
+    },
     /// Stop a job: every running job of an app, one command of it, or the gateway
     Stop {
         /// App name, or `gateway`
@@ -275,6 +285,15 @@ pub enum Command {
         /// Where the notification of a success leads (a deploy's stand)
         #[arg(long)]
         link: Option<String>,
+        /// What `turnout up` was given, when that started it
+        #[arg(long, requires = "party_run")]
+        party: Option<String>,
+        /// Which `turnout up` that was
+        #[arg(long)]
+        party_run: Option<String>,
+        /// The apps it started together, this one among them
+        #[arg(long)]
+        party_app: Vec<String>,
         /// The command line, or turnout's arguments with `--self`
         #[arg(last = true, required = true, num_args = 1..)]
         program: Vec<String>,

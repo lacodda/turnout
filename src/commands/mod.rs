@@ -33,5 +33,6 @@ pub mod status;
 pub mod target;
 pub mod transfer;
 pub mod tunnel;
+pub mod up;
 pub mod use_cmd;
 pub mod watch;

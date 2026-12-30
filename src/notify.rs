@@ -146,6 +146,32 @@ pub fn ready(app: &str, command: &str, address: Option<&str>, elapsed: Duration,
     }
 }
 
+/// All `turnout up NAME` started answers: the apps, each with its address.
+/// A click opens the first; the others have a button, as many as fit.
+pub fn up(name: &str, apps: &[(String, Option<String>)], elapsed: Duration) -> Toast {
+    let names: Vec<&str> = apps.iter().map(|(app, _)| app.as_str()).collect();
+    let body = match apps {
+        [(_, Some(address))] => format!("{address} - in {}", human_duration(elapsed)),
+        _ => format!("{} - in {}", names.join(", "), human_duration(elapsed)),
+    };
+    Toast {
+        title: format!("{name} is up"),
+        body,
+        note: None,
+        open: apps.iter().find_map(|(_, address)| address.clone()),
+        buttons: apps
+            .iter()
+            .filter_map(|(app, address)| Some(button(&format!("Open {app}"), address.clone()?)))
+            .take(UP_BUTTONS)
+            .collect(),
+        stay: Stay::Short,
+    }
+}
+
+/// How many apps of a group get a button: Windows draws five at most, and
+/// past three their names are cut.
+const UP_BUTTONS: usize = 3;
+
 /// A job ended well. `link` is where its result can be seen, when it has one:
 /// the stand a deploy went to.
 pub fn finished(app: &str, command: &str, elapsed: Duration, link: Option<&str>, places: &Places<'_>) -> Toast {

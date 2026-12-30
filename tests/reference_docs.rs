@@ -58,6 +58,7 @@ fn page_of(command: &str) -> &str {
     match command {
         "dev" | "build" | "test" | "lint" => "run",
         "restore" => "backup",
+        "down" => "up",
         "deploy-setup" => "deploy",
         other => other,
     }
