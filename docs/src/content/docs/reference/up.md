@@ -42,7 +42,7 @@ A server that dies while it comes up is reported with the end of its output, and
 ```
 api dev: ended (exit 1)
 Error: connect ECONNREFUSED 127.0.0.1:5432
-full output: ~/.local/share/turnout/logs/failed/api.dev.log
+full output: ~/.local/share/lacodda/turnout/logs/failed/api.dev.log
 front:
   web  http://web.localhost  in 1.3s
   api  ended (exit 1)
