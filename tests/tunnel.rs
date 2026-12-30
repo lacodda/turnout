@@ -41,12 +41,11 @@ impl Stand {
             let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
             runtime.block_on(async move {
                 let pair = Ed25519Keypair::from_seed(&[21; 32]);
-                let config = Arc::new(server::Config {
-                    auth_rejection_time: Duration::ZERO,
-                    auth_rejection_time_initial: Some(Duration::ZERO),
-                    keys: vec![russh::keys::PrivateKey::new(KeypairData::Ed25519(pair), "tunnel test host").unwrap()],
-                    ..Default::default()
-                });
+                let mut config = server::Config::default();
+                config.auth_rejection_time = Duration::ZERO;
+                config.auth_rejection_time_initial = Some(Duration::ZERO);
+                config.keys = vec![russh::keys::PrivateKey::new(KeypairData::Ed25519(pair), "tunnel test host").unwrap()];
+                let config = Arc::new(config);
                 let socket = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("bind the stand's port");
                 ready.send(socket.local_addr().unwrap().port()).unwrap();
                 let mut factory = Factory;

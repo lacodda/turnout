@@ -121,13 +121,9 @@ fn client_config(file: &Path, host: &str, port: u16) -> client::Config {
     // Stable: within each side the default order stands.
     let rsa = |a: &Algorithm| matches!(a, Algorithm::Rsa { .. });
     keys.sort_by_key(|algorithm| !known.iter().any(|k| k == algorithm || (rsa(k) && rsa(algorithm))));
-    client::Config {
-        preferred: russh::Preferred {
-            key: std::borrow::Cow::Owned(keys),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
+    let mut config = client::Config::default();
+    config.preferred.key = std::borrow::Cow::Owned(keys);
+    config
 }
 
 /// The host key `host:port` presents, without signing in: what `turnout
@@ -914,24 +910,20 @@ pub(crate) mod tests {
                     .build()
                     .expect("the test server runtime");
                 runtime.block_on(async move {
-                    let config = Arc::new(server::Config {
-                        auth_rejection_time: std::time::Duration::ZERO,
-                        auth_rejection_time_initial: Some(std::time::Duration::ZERO),
-                        keys: vec![ed25519_key(7, "test host key")],
-                        // What OpenSSH 8.8 and later announce: the SHA-2 RSA
-                        // signatures, and no `ssh-rsa`. `server-sig-algs` is
-                        // made from this list, so a client that reads it sees
-                        // exactly what the handler below accepts.
-                        preferred: russh::Preferred {
-                            key: std::borrow::Cow::Owned(vec![
-                                Algorithm::Ed25519,
-                                Algorithm::Rsa { hash: Some(HashAlg::Sha512) },
-                                Algorithm::Rsa { hash: Some(HashAlg::Sha256) },
-                            ]),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    });
+                    let mut config = server::Config::default();
+                    config.auth_rejection_time = std::time::Duration::ZERO;
+                    config.auth_rejection_time_initial = Some(std::time::Duration::ZERO);
+                    config.keys = vec![ed25519_key(7, "test host key")];
+                    // What OpenSSH 8.8 and later announce: the SHA-2 RSA
+                    // signatures, and no `ssh-rsa`. `server-sig-algs` is
+                    // made from this list, so a client that reads it sees
+                    // exactly what the handler below accepts.
+                    config.preferred.key = std::borrow::Cow::Owned(vec![
+                        Algorithm::Ed25519,
+                        Algorithm::Rsa { hash: Some(HashAlg::Sha512) },
+                        Algorithm::Rsa { hash: Some(HashAlg::Sha256) },
+                    ]);
+                    let config = Arc::new(config);
                     let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("bind a loopback port");
                     report.send(socket.local_addr().expect("the bound address").port()).expect("report the port");
                     let mut factory = Factory {

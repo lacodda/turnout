@@ -659,7 +659,11 @@ async fn websocket_proxy(ctx: Ctx, req: Request, trace: &mut Option<crate::reque
 /// not connecting to them at all. It is deliberately confined to that opt-in
 /// path; the default WebSocket connector verifies certificates normally.
 fn accept_any_tls_config() -> rustls::ClientConfig {
-    rustls::ClientConfig::builder()
+    // The provider the rest of the program's TLS comes with, named here: the
+    // process never installs one of its own.
+    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs has the protocol versions rustls calls safe")
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert))
         .with_no_client_auth()
