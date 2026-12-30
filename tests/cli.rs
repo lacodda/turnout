@@ -4419,6 +4419,67 @@ fn a_group_with_something_in_the_way_does_not_start_at_all() {
         .stderr(predicate::str::contains("has a dev command"));
 }
 
+/// The doctor looks at the port a server says it is on, not at the front
+/// door's: with the door open every address turnout shows ends in the door's
+/// port, and a healthy server was called one that had moved there.
+#[test]
+fn a_server_behind_the_front_door_has_not_moved() {
+    let (dir, project) = workspace();
+    let (door, door_reservation) = reserved_port();
+    let (gateway_port, gateway_reservation) = reserved_port();
+    let (dev_port, dev_reservation) = reserved_port();
+    let (elsewhere, _elsewhere) = reserved_port();
+    // Vite's way: up first, and where a line later.
+    let serve = |port: u16| format!("echo ready in 431 ms && echo Local: http://localhost:{port}/ && {}", pause_for(30));
+    turnout(dir.path())
+        .args(["app", "add", "myapp", "--path"])
+        .arg(&project)
+        .args(["--port", &gateway_port.to_string(), "--dev-port", &dev_port.to_string()])
+        .args(["--command", &format!("dev={}", serve(dev_port))])
+        .assert()
+        .success();
+    drop((door_reservation, gateway_reservation, dev_reservation));
+    let gateway = turnout_process(dir.path())
+        .env("TURNOUT_FRONT_PORT", door.to_string())
+        .args(["gateway", "run"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let _gateway = ChildGuard(gateway);
+    wait_until("the gateway's record", || status_json(dir.path())["gateway"]["state"] == "running");
+
+    let _stops = StopsJob::new(dir.path(), "myapp", "dev");
+    let check_with = |says: u16| {
+        turnout(dir.path())
+            .args(["app", "edit", "myapp", "--command", &format!("dev={}", serve(says))])
+            .assert()
+            .success();
+        turnout(dir.path())
+            .arg("up")
+            .arg("myapp")
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(format!("http://myapp.localhost:{door}")));
+        let record = dir.path().join("jobs").join("myapp.dev.json");
+        wait_until("the server's own port", || {
+            let entry: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap_or_default();
+            entry["ready"]["port"] == says
+        });
+        // Nothing listens behind these echoes; the test holds the port.
+        let _held = std::net::TcpListener::bind(("127.0.0.1", dev_port)).unwrap();
+        let (view, _) = doctor_json(dir.path(), &[]);
+        let check = a_check(&view, "dev_port", Some("myapp")).clone();
+        turnout(dir.path()).arg("down").arg("myapp").assert().success();
+        check
+    };
+    let check = check_with(dev_port);
+    assert_eq!(check["state"], "ok", "{check:#}");
+    let check = check_with(elsewhere);
+    assert_eq!(check["state"], "fail", "{check:#}");
+    assert!(check["message"].as_str().unwrap().contains(&format!("moved to {elsewhere}")), "{check:#}");
+}
+
 /// The supervisor reads the mark `stop` leaves before it signals: on Windows
 /// the tree goes in no particular order, and a child that died before its
 /// supervisor let the supervisor report an end nobody asked to hear about.
@@ -5029,7 +5090,7 @@ fn a_path_of_an_app_can_go_to_another_stand() {
         .success()
         .stdout(
             predicate::str::contains("'myapp' now uses 'prod' for /api/payments; the rest stays on 'staging'.")
-                .and(predicate::str::contains("`turnout use myapp - --only /api/payments`"))
+                .and(predicate::str::contains("`turnout use myapp - --only api/payments`"))
                 .and(predicate::str::contains("has a session on 'staging' and none on 'prod'"))
                 .and(predicate::str::contains("The running gateway picks this up automatically.")),
         );

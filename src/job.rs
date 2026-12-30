@@ -224,13 +224,28 @@ impl Job {
         }
     }
 
-    /// The server said it is up: `ps` shows it ready, at this address.
+    /// The server said it is up: `ps` shows it ready, at this address, and
+    /// `port` is the one it named itself.
     ///
     /// Best-effort, like everything a job writes about itself while it runs -
     /// a registry that cannot be written must not take a working dev server
     /// down with it.
-    fn mark_ready(&self, url: Option<String>) {
-        let _ = registry::update_own(&self.key, |entry| entry.ready = Some(registry::Ready { at: registry::now(), url }));
+    fn mark_ready(&self, url: Option<String>, port: Option<u16>) {
+        let ready = registry::Ready {
+            at: registry::now(),
+            url,
+            port,
+        };
+        let _ = registry::update_own(&self.key, |entry| entry.ready = Some(ready));
+    }
+
+    /// The port the server named after it had said it is up.
+    fn mark_port(&self, port: u16) {
+        let _ = registry::update_own(&self.key, |entry| {
+            if let Some(ready) = &mut entry.ready {
+                ready.port = Some(port);
+            }
+        });
     }
 
     /// The run is over: say why when turnout knows better than the output
@@ -423,6 +438,7 @@ pub fn run(program: Program<'_>, dir: &Path, env: &[(&str, String)], mode: Mode,
     // changes with the mode - `streaming` says the lines go out as they come,
     // `watching` says the detector is still looking for the signal.
     let mut watching = ready.is_some();
+    let mut port_unknown = false;
     let mut streaming = mode == Mode::Stream;
 
     loop {
@@ -438,7 +454,9 @@ pub fn run(program: Program<'_>, dir: &Path, env: &[(&str, String)], mode: Mode,
                     watching = false;
                     settled = true;
                     let reached = detector.address(address.clone());
-                    job.mark_ready(reached.clone());
+                    let port = address.as_deref().and_then(crate::utils::local_port);
+                    port_unknown = port.is_none();
+                    job.mark_ready(reached.clone(), port);
                     if let Some(step) = step.take() {
                         step.done(detector.settled(address, started.elapsed()));
                     }
@@ -447,6 +465,10 @@ pub fn run(program: Program<'_>, dir: &Path, env: &[(&str, String)], mode: Mode,
                     {
                         job.note(&trouble);
                     }
+                } else if port_unknown && let Some(port) = url_in(&strip_ansi(&line.text)).as_deref().and_then(crate::utils::local_port) {
+                    // Vite says "ready in 590 ms" first and where one line later.
+                    port_unknown = false;
+                    job.mark_port(port);
                 }
                 if streaming {
                     emit(&line);

@@ -202,6 +202,7 @@ async fn serve(route: Route, log: Option<PathBuf>) -> Result<()> {
     entry.ready = Some(registry::Ready {
         at: registry::now(),
         url: None,
+        port: None,
     });
     registry::claim(&entry)?;
     let bound: Vec<String> = listeners

@@ -671,11 +671,7 @@ fn dev_port_check(app: &App, port: u16) -> CheckView {
         .filter(registry::Entry::is_running);
     // Where a running job's server came up says whether the port is its own:
     // a server that had to move on did so because something sat there first.
-    let landed = job
-        .as_ref()
-        .and_then(|job| job.ready.as_ref())
-        .and_then(|ready| ready.url.as_deref())
-        .and_then(crate::utils::url_port);
+    let landed = job.as_ref().and_then(|job| job.ready.as_ref()).and_then(|ready| ready.port);
     judge_dev_port(app, port, job.is_some(), landed, ports::holder(port))
 }
 

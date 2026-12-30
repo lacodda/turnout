@@ -150,7 +150,10 @@ fn route(name: Option<String>, server_name: Option<String>, only: &[String], no_
     let (name, server_name) = match (name, server_name) {
         (Some(word), None) if is_server(&word) && !is_switched(&word) => match crate::commands::exec::app_here(&apps)? {
             Some(app) => (Some(app.name.clone()), Some(word)),
-            None => bail!("this directory is no app's - name the app too: `turnout use APP {word} --only {}`", paths[0]),
+            None => bail!(
+                "this directory is no app's - name the app too: `turnout use APP {word} --only {}`",
+                typed(&paths[0])
+            ),
         },
         given => given,
     };
@@ -187,7 +190,7 @@ fn route(name: Option<String>, server_name: Option<String>, only: &[String], no_
         };
         println!("'{}' now uses '{}' for {}; {rest}.", app.name, server.name, paths.join(", "));
     }
-    let flags: String = paths.iter().map(|path| format!(" --only {path}")).collect();
+    let flags: String = paths.iter().map(|path| format!(" --only {}", typed(path))).collect();
     println!("To end that: `turnout use {name} -{flags}`.");
     gateway_note(&members, &state)?;
     session_note(&members, &server.name, &state)?;
@@ -236,6 +239,12 @@ fn unroute(name: &str, members: &[&App], paths: &[String], state: &mut State) ->
     gateway_note(members, state)
 }
 
+/// A path as a hint has it typed: without the slash in front, which Git Bash
+/// would turn into a path of Windows.
+fn typed(path: &str) -> &str {
+    path.trim_start_matches('/')
+}
+
 /// A path as `--only` takes it: `/api/payments`, with or without the slash
 /// in front, the one behind, or a `/*`.
 fn route_path(given: &str) -> Result<String> {
@@ -258,7 +267,11 @@ fn route_path(given: &str) -> Result<String> {
 fn say_routes(members: &[&App], state: &State) {
     for app in members {
         for (path, server) in state.routes_of(&app.name) {
-            println!("  {path} of '{0}' stays on '{server}' - `turnout use {0} - --only {path}` ends that.", app.name);
+            println!(
+                "  {path} of '{0}' stays on '{server}' - `turnout use {0} - --only {1}` ends that.",
+                app.name,
+                typed(path)
+            );
         }
     }
 }

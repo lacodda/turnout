@@ -121,8 +121,14 @@ pub struct Control {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Ready {
     pub at: u64,
+    /// The address to give people: the front door's while it is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The port the server itself said it listens on, once it has. The one
+    /// it was given may have been taken, and the front door's address says
+    /// nothing of that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -705,6 +711,7 @@ mod tests {
             entry.ready = Some(Ready {
                 at: 5,
                 url: Some("http://a.localhost".into()),
+                port: Some(5101),
             });
             entry.ended = Some(Ended {
                 at: 9,
@@ -722,7 +729,8 @@ mod tests {
             let back: Entry = serde_json::from_str(&text).unwrap_or_else(|err| panic!("{err}: {text}"));
             assert_eq!(back.work, work);
             assert_eq!((back.pid, back.birth, back.detached), (entry.pid, entry.birth, true));
-            assert_eq!(back.ready.unwrap().url.as_deref(), Some("http://a.localhost"));
+            let ready = back.ready.unwrap();
+            assert_eq!((ready.url.as_deref(), ready.port), (Some("http://a.localhost"), Some(5101)));
             assert_eq!(back.ended.unwrap().code, None);
             assert_eq!(back.signals, entry.signals);
             assert_eq!(back.trouble, None);

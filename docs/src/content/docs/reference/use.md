@@ -43,7 +43,7 @@ turnout use myapp prod-eu --only /api/payments
 
 ```text
 'myapp' now uses 'prod-eu' for /api/payments; the rest stays on 'staging'.
-To end that: `turnout use myapp - --only /api/payments`.
+To end that: `turnout use myapp - --only api/payments`.
 The running gateway picks this up automatically.
 ```
 
@@ -55,7 +55,7 @@ The running gateway picks this up automatically.
 
 A session belongs to a stand, so the one on `staging` does not count on `prod-eu`, and `use` says when that is the case: log in there once - `turnout use myapp prod-eu`, then `turnout use myapp -`; the [jar](/turnout/concepts/gateway/#cookie-jar-per-appserver) keeps the session - or hand one over with [`turnout cookie set`](/turnout/reference/cookie/). An app that sends a token of its own sends the same one to both.
 
-In Git Bash write the path without the slash in front, `--only api/payments`: Git Bash turns an argument that starts with one into a Windows path before turnout sees it.
+In Git Bash write the path without the slash in front, `--only api/payments`: Git Bash turns an argument that starts with one into a Windows path before turnout sees it. The commands turnout suggests are written that way, since it works in every shell.
 
 What only the app's own stand decides stays with it: [variables](/turnout/reference/env/) for `dev` and `run`, and the stand a [deploy](/turnout/reference/deploy/) goes to.
 

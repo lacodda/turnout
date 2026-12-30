@@ -22,6 +22,14 @@ pub fn url_port(url: &str) -> Option<u16> {
     authority.rsplit_once(':')?.1.parse().ok()
 }
 
+/// The port of an address on this machine: what a dev server says about
+/// itself, and not the stand or the docs it may name beside.
+pub fn local_port(url: &str) -> Option<u16> {
+    let authority = url.split("://").nth(1)?.split(['/', '?', '#']).next()?;
+    let (host, port) = authority.rsplit_once(':')?;
+    matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]" | "[::]").then(|| port.parse().ok())?
+}
+
 /// Days since 1970-01-01 to a calendar date, by Howard Hinnant's `civil_from_days`.
 ///
 /// Written out rather than pulled in: a date crate would be a dependency for
@@ -90,7 +98,7 @@ pub fn stop_inheriting_stdio() {
 
 #[cfg(test)]
 mod tests {
-    use super::{civil_from_days, url_port};
+    use super::{civil_from_days, local_port, url_port};
 
     #[test]
     fn the_port_comes_out_of_an_address() {
@@ -100,6 +108,10 @@ mod tests {
         assert_eq!(url_port("http://myapp.localhost"), None);
         assert_eq!(url_port("http://web.localhost/"), None);
         assert_eq!(url_port("not a url"), None);
+        assert_eq!(local_port("http://localhost:5100/"), Some(5100));
+        assert_eq!(local_port("http://[::1]:5100"), Some(5100));
+        assert_eq!(local_port("http://192.0.2.7:5100/"), None, "Vite's Network line, or a stand");
+        assert_eq!(local_port("https://staging.example.com:8443/"), None);
     }
 
     /// Dates the tooling will actually see, plus the leap-year cases that

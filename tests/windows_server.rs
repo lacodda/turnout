@@ -478,6 +478,20 @@ fn a_group_is_deployed_whole_or_not_at_all() {
         ],
         "{history:#}"
     );
+
+    // Both go through this time, and the pair turns out wrong all the same:
+    // one command takes back the two of them.
+    build(&dist("api"), SECOND_BUILD);
+    ok(data, &["consist", "front@win", "--no-build"]);
+    for app in ["web", "api"] {
+        assert_landed(&site(app), SECOND_BUILD);
+    }
+    let said = ok(data, &["rollback", "--group", "front@win"]);
+    for app in ["web", "api"] {
+        assert_landed(&site(app), FIRST_BUILD);
+        assert_absent(&site(app), "assets/new.js");
+    }
+    assert!(site("web").join("upload.txt").exists(), "what is not a build's stays: {said}");
 }
 
 /// The private key turnout generated for `credential`, which `key setup`
