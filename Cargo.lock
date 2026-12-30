@@ -2074,6 +2074,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lacodda-toast"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf0066414fccd42bffaa0e0c5d0b2b44e333f60650dec823366b75c0d3272d33"
+dependencies = [
+ "notify-rust",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "windows 0.101.0",
+ "windows-registry",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4289,8 +4303,8 @@ dependencies = [
  "indicatif",
  "keyring",
  "lacodda-tear",
+ "lacodda-toast",
  "libc",
- "notify-rust",
  "png",
  "predicates",
  "rand 0.10.5",
@@ -4307,7 +4321,6 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tokio-tungstenite 0.30.0",
- "windows 0.101.0",
  "windows-sys 0.101.0",
  "winresource",
  "zip",
@@ -4750,6 +4763,17 @@ checksum = "f0a017bb8eab108f37103deaa4eaad24ce324c30c6f72628a59250be24c87466"
 dependencies = [
  "windows-core 0.101.0",
  "windows-time",
+]
+
+[[package]]
+name = "windows-registry"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12fbe4d85e19fcacc2735a3585205c4fb144b6a434db14d4c17919f2caca2ae7"
+dependencies = [
+ "windows-link 0.101.0",
+ "windows-result 0.101.0",
+ "windows-strings 0.101.0",
 ]
 
 [[package]]

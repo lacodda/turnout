@@ -40,3 +40,5 @@ Four questions had to be answered: who sends the notification and when, how a cl
 **`-v` means "here".** Streaming the output in full needs a terminal to stream to, so it outranks the preference - including under `TURNOUT_CONSOLE`, which forces a console mode for tests.
 
 **Tests never touch the desktop.** `TURNOUT_TOASTS` sends notifications to a file as JSON lines; the integration suite sets it for every command and asserts on what a job sent and where it leads.
+
+**Since v1.9.0 the sending is the line's own crate.** `lacodda-toast` grew out of this module: the same sender id, the same protocol activation on Windows, the same click over D-Bus on Linux. turnout keeps what a toast says and where it leads.

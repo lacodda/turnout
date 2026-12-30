@@ -4179,7 +4179,7 @@ fn a_background_failure_is_one_notification_and_its_log_is_kept() {
     assert_eq!(toast["body"], "error: expected a semicolon");
     let note = toast["note"].as_str().unwrap();
     assert!(note.starts_with("exit 3 after") && note.ends_with("turnout logs myapp boom --failed"), "{note}");
-    assert_eq!(toast["failure"], true);
+    assert_eq!(toast["stay"], "long");
     let kept = dir.path().join("logs").join("failed").join("myapp.boom.log");
     let open = toast["open"].as_str().unwrap();
     assert!(open.starts_with("file://") && open.ends_with("/logs/failed/myapp.boom.log"), "{open}");
@@ -4193,7 +4193,7 @@ fn a_background_failure_is_one_notification_and_its_log_is_kept() {
     turnout(dir.path()).args(["run", "boom", "myapp", "-d"]).assert().success();
     let sent = toasts_eventually(dir.path(), 2);
     assert_eq!(sent[1]["title"], "myapp boom finished", "{sent:#?}");
-    assert_eq!(sent[1]["failure"], false);
+    assert_eq!(sent[1]["stay"], "short");
     let latest = stdout_of(dir.path(), &["logs", "myapp", "boom"]);
     assert!(latest.contains("fixed-now") && !latest.contains("compiling"), "{latest}");
     let failure = stdout_of(dir.path(), &["logs", "myapp", "boom", "--failed"]);

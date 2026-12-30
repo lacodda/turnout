@@ -2,7 +2,7 @@
 name = "turnout"
 version = "1.8.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.95"
 description = "A developer's switchyard: point local apps at any backend stand, keep servers and secrets at hand, build and deploy from any directory"
 license = "MIT"
 repository = "https://github.com/lacodda/turnout"
@@ -29,18 +29,10 @@ exclude = [
 winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Security", "Win32_System_Com", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-# Toasts go through WinRT directly: only a toast of our own XML can carry
-# protocol activation, which opens the log or the page after turnout exited.
-# The same crate russh's pageant already builds.
-windows = { version = "0.101", features = ["Data_Xml_Dom", "UI_Notifications"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Security", "Win32_System_Com", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-# Desktop notifications on Linux (D-Bus) and macOS.
-[target.'cfg(not(windows))'.dependencies]
-notify-rust = "4.19"
 
 [dependencies]
 anyhow = "1"
@@ -70,6 +62,8 @@ keyring = { version = "4", features = ["v1"] }
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 rustls = "0.23"
+# Desktop notifications under turnout's own name, the line's own crate.
+lacodda-toast = "0.1"
 russh = "0.67"
 russh-sftp = "4"
 serde = { version = "1", features = ["derive"] }
