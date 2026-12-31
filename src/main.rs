@@ -51,6 +51,12 @@ mod utils;
 mod web;
 mod with;
 
+/// The Linux archives are linked with musl, whose allocator is slow for a
+/// program of many threads.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use clap::Parser;
 
 fn main() {

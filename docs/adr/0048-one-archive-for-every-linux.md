@@ -13,6 +13,7 @@
 2. The Linux jobs lint and test for those targets, so what is tested is what goes out.
 3. The same two files also go out under the names of before, `*-unknown-linux-gnu`, until 2.0. 1.9.0 and older look for those names when they update themselves, and `self-update` is a documented command of 1.x: it has to go on working.
 4. The installers and `self-update` start what they brought before it takes the place of what is there: a program that does not run on the machine changes nothing on it.
+5. These builds take their memory from mimalloc. musl's allocator holds one lock for every thread, and a gateway is all threads: on a Raspberry Pi 4 a request cost it 2.75 ms of processor time against 2.13 ms in the glibc build of 1.9.0, and costs 1.97 ms with mimalloc. The price is some 13 MB of resident memory.
 
 ## Consequences
 
