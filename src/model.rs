@@ -218,11 +218,46 @@ pub struct Server {
     /// Cached because it cannot change without someone reconfiguring sshd, and
     /// paying a round trip for it on every command would be a tax on the common
     /// case. `None` means "not asked yet".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(flatten, with = "learned_shell")]
     pub shell: Option<crate::shell::Dialect>,
     /// Credential used to log in here unless a command names another one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
+}
+
+/// How [`Server::shell`] is kept: `"shell": "posix"` or `"windows"`, and
+/// `"powershell": true` for the third answer.
+///
+/// A release before 1.10 - a gateway still running from before an update reads
+/// the catalog as it changes - knows two words for `shell` and refuses the
+/// whole file over another. A key it does not know it passes over, and asks
+/// the server itself.
+mod learned_shell {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::shell::Dialect;
+
+    #[derive(Serialize, Deserialize)]
+    struct Kept {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shell: Option<Dialect>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        powershell: bool,
+    }
+
+    pub fn serialize<S: Serializer>(shell: &Option<Dialect>, serializer: S) -> Result<S::Ok, S::Error> {
+        let powershell = *shell == Some(Dialect::PowerShell);
+        Kept {
+            shell: shell.filter(|_| !powershell),
+            powershell,
+        }
+        .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Dialect>, D::Error> {
+        let kept = Kept::deserialize(deserializer)?;
+        Ok(if kept.powershell { Some(Dialect::PowerShell) } else { kept.shell })
+    }
 }
 
 impl Server {
@@ -894,6 +929,27 @@ mod tests {
         assert!(validate_name("").is_err());
         assert!(validate_name("My App").is_err());
         assert!(validate_name("-x").is_err());
+    }
+
+    /// The third shell is kept under a key of its own: a release that knows
+    /// two reads the file, passes that key over and asks the server again.
+    #[test]
+    fn a_powershell_server_is_kept_so_that_older_releases_can_read_it() {
+        let read = |json: &str| serde_json::from_str::<Server>(json).unwrap();
+        let mut server = read(r#"{"name": "stand", "url": "https://stand.example.com"}"#);
+        assert_eq!(server.shell, None);
+        for (shell, kept, powershell) in [
+            (None, serde_json::Value::Null, false),
+            (Some(crate::shell::Dialect::Posix), "posix".into(), false),
+            (Some(crate::shell::Dialect::Windows), "windows".into(), false),
+            (Some(crate::shell::Dialect::PowerShell), serde_json::Value::Null, true),
+        ] {
+            server.shell = shell;
+            let json = serde_json::to_value(&server).unwrap();
+            assert_eq!(json["shell"], kept, "{json}");
+            assert_eq!(json.get("powershell").is_some(), powershell, "{json}");
+            assert_eq!(read(&json.to_string()).shell, shell, "{json}");
+        }
     }
 
     /// A new address forgets the shell learned at the old one; the same one,

@@ -372,6 +372,7 @@ fn show(name: &str, format: Format) -> Result<()> {
         });
         lines.push(match server.shell {
             Some(Dialect::Windows) => "  Shell:      cmd.exe".to_string(),
+            Some(Dialect::PowerShell) => "  Shell:      PowerShell".to_string(),
             Some(Dialect::Posix) => "  Shell:      sh".to_string(),
             None => "  Shell:      not asked yet - learned on the first command that needs it".to_string(),
         });

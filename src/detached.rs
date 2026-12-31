@@ -81,21 +81,21 @@ impl Run {
     fn log(&self, dialect: Dialect) -> String {
         match dialect {
             Dialect::Posix => format!("~/{RUNS}/{}.log", self.id),
-            Dialect::Windows => windows::log(self),
+            Dialect::Windows | Dialect::PowerShell => windows::log(self, dialect),
         }
     }
 
     fn poll(&self, dialect: Dialect, offset: u64) -> String {
         match dialect {
             Dialect::Posix => poll_command(self, offset),
-            Dialect::Windows => windows::poll_command(self, offset),
+            Dialect::Windows | Dialect::PowerShell => windows::poll_command(self, offset),
         }
     }
 
     fn forget(&self, dialect: Dialect) -> String {
         match dialect {
             Dialect::Posix => forget_command(self),
-            Dialect::Windows => windows::forget_command(self),
+            Dialect::Windows | Dialect::PowerShell => windows::forget_command(self),
         }
     }
 }
@@ -239,7 +239,7 @@ fn launch<R: Remote>(
 ) -> Result<Launched> {
     let line = match dialect {
         Dialect::Posix => launch_command(run, dir, command),
-        Dialect::Windows => match windows::launch_command(run, &dialect.run_in(dir, command)) {
+        Dialect::Windows | Dialect::PowerShell => match windows::launch_command(run, dialect, dir, command) {
             Some(line) => line,
             None => return Ok(Launched::Attached("it is too long to be handed over".into())),
         },
@@ -255,7 +255,7 @@ fn launch<R: Remote>(
             };
         }
         // No PowerShell there, or one that is not let run a script.
-        Err(err) if dialect == Dialect::Windows && err.is::<Exited>() => return Ok(Launched::Attached(format!("{err:#}"))),
+        Err(err) if dialect != Dialect::Posix && err.is::<Exited>() => return Ok(Launched::Attached(format!("{err:#}"))),
         Err(err) => match err.downcast_ref::<Exited>() {
             Some(exited) => bail!("`{command}` did not start on the server: {}", exited.said()),
             None => err,
@@ -773,13 +773,59 @@ mod tests {
         for command in [
             r#"echo "a & b" ^& (c) ^| d ^> e %OS% !x! 100^% "%%""#,
             r#"(echo one) & if exist nothing (echo two) else echo "three " & cd"#,
-            "echo caf\u{e9} \u{43f}",
             r#"set "X=1 2" & call echo [%X%] & for %i in (a b) do @echo %i"#,
         ] {
             let attached = session.exec_bytes(&Dialect::Windows.run_in(&site, command)).unwrap();
             let apart = run(&mut session, Dialect::Windows, &site, command, || Ok(stand.session()), |_| {}).unwrap();
             assert_eq!(apart, String::from_utf8_lossy(&attached), "{command}");
         }
+        // A letter the server's code page does not have is still itself.
+        run(
+            &mut session,
+            Dialect::Windows,
+            &site,
+            "mkdir \"caf\u{e9} \u{43f}\"",
+            || Ok(stand.session()),
+            |_| {},
+        )
+        .unwrap();
+        assert!(std::path::Path::new(&site).join("caf\u{e9} \u{43f}").is_dir());
+    }
+
+    /// On a server that was given PowerShell the command is PowerShell's: it
+    /// runs in the deploy directory apart from the connection, outlives it,
+    /// and ends with its own code.
+    #[cfg(windows)]
+    #[test]
+    fn a_powershell_command_runs_apart_in_powershell() {
+        let stand = crate::ssh::tests::Stand::every_shell().pop().unwrap();
+        let session = stand.session();
+        let dialect = stand.dialect(&session);
+        assert_eq!(dialect, Dialect::PowerShell);
+        let site = stand.home().join("it's the site & co");
+        std::fs::create_dir(&site).unwrap();
+        let dir = site.display().to_string();
+
+        let mut remote = Flaky::new(session, 1);
+        let command = "Start-Sleep 1; (Get-Location).Path; \"100% `\"of`\" it\" # to the end";
+        let output = run(&mut remote, dialect, &dir, command, || Ok(Flaky::new(stand.session(), 0)), |_| {}).unwrap();
+        assert_eq!(output, format!("{dir}\r\n100% \"of\" it\r\n"));
+        assert_eq!(
+            std::fs::read_dir(stand.home().join(RUNS)).unwrap().count(),
+            0,
+            "a finished run leaves nothing behind"
+        );
+
+        let mut session = stand.session();
+        let mut failing = |command: &str| {
+            run(&mut session, dialect, &dir, command, || Ok(stand.session()), |_| {})
+                .unwrap_err()
+                .to_string()
+        };
+        let err = failing("'the image did not build'; cmd /c exit 3");
+        assert!(err.contains("exited with 3") && err.contains("the image did not build"), "{err}");
+        let err = failing("Restart-Service no-such-service -ErrorAction Stop");
+        assert!(err.contains("exited with 1") && err.contains("no-such-service"), "{err}");
     }
 
     /// A server that does not let the command leave the session - or has no

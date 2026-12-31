@@ -62,12 +62,12 @@ impl AuthorizedKeysFile {
                 file: format!("{home}/.ssh/authorized_keys"),
                 administrators: false,
             },
-            Dialect::Windows if administrator => Self {
+            Dialect::Windows | Dialect::PowerShell if administrator => Self {
                 dir: WINDOWS_ADMIN_DIR.to_string(),
                 file: format!("{WINDOWS_ADMIN_DIR}\\administrators_authorized_keys"),
                 administrators: true,
             },
-            Dialect::Windows => Self {
+            Dialect::Windows | Dialect::PowerShell => Self {
                 dir: format!("{home}\\.ssh"),
                 file: format!("{home}\\.ssh\\authorized_keys"),
                 administrators: false,

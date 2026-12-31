@@ -274,16 +274,9 @@ fn through(server: &Server, login: &Login) -> Vec<CheckView> {
             return checks;
         }
     };
-    let dialect = match remote::dialect(&session, server) {
-        Ok(dialect) => dialect,
-        Err(err) => {
-            checks.push(
-                CheckView::fail(SERVER, "sign_in", who, format!("{}@ signs in, but {err:#}", credential.user))
-                    .fix("on the server, in an elevated PowerShell: Remove-ItemProperty -Path HKLM:\\SOFTWARE\\OpenSSH -Name DefaultShell".to_string()),
-            );
-            return checks;
-        }
-    };
+    // Asked again rather than remembered: an administrator who changed
+    // sshd's DefaultShell since is the one thing no other command would find.
+    let dialect = remote::ask_dialect(&session, server).unwrap_or_else(|| remote::dialect(&session, server));
     let how = match credential.auth {
         Auth::Password => "password".to_string(),
         Auth::Key => format!("key {}", credential.key.as_deref().unwrap_or_default()),
@@ -292,6 +285,7 @@ fn through(server: &Server, login: &Login) -> Vec<CheckView> {
     let shell = match dialect {
         Dialect::Posix => "sh",
         Dialect::Windows => "cmd.exe",
+        Dialect::PowerShell => "PowerShell",
     };
     checks.push(CheckView::ok(
         SERVER,
@@ -398,10 +392,10 @@ fn probe_command(dialect: Dialect, dir: &str) -> String {
             );
             format!("sh -c {}", dialect.quote(&script))
         }
-        Dialect::Windows => {
-            let target = dir.replace('\'', "''");
+        Dialect::Windows | Dialect::PowerShell => {
+            let target = crate::shell::powershell_literal(dir);
             let script = format!(
-                "$target = '{target}'\n\
+                "$target = {target}\n\
                  $d = $target\n\
                  while ($d -and -not (Test-Path -LiteralPath $d -PathType Container)) {{ $d = Split-Path -Parent $d }}\n\
                  'dir=' + $d\n\
@@ -471,7 +465,8 @@ fn path_checks(session: &Session, dialect: Dialect, user: &str, path: &crate::mo
 fn grant(dialect: Dialect, dir: &str, user: &str) -> String {
     match dialect {
         Dialect::Posix => format!("sudo chown -R {user} {}", dialect.quote(dir)),
-        Dialect::Windows => format!("icacls \"{dir}\" /grant {user}:(OI)(CI)M"),
+        // Quoted for PowerShell's sake, which would run what is in brackets.
+        Dialect::Windows | Dialect::PowerShell => format!("icacls \"{dir}\" /grant \"{user}:(OI)(CI)M\""),
     }
 }
 
@@ -479,7 +474,8 @@ fn grant(dialect: Dialect, dir: &str, user: &str) -> String {
 fn create(dialect: Dialect, dir: &str, user: &str) -> String {
     match dialect {
         Dialect::Posix => format!("sudo mkdir -p {0} && sudo chown {user} {0}", dialect.quote(dir)),
-        Dialect::Windows => format!("mkdir \"{dir}\" && icacls \"{dir}\" /grant {user}:(OI)(CI)M"),
+        Dialect::Windows => format!("mkdir \"{dir}\" && {}", grant(dialect, dir, user)),
+        Dialect::PowerShell => format!("mkdir \"{dir}\"; {}", grant(dialect, dir, user)),
     }
 }
 
@@ -550,6 +546,9 @@ const CMD_BUILTINS: [&str; 22] = [
 /// as this account, in the deploy directory.
 fn restart_check(session: &Session, dialect: Dialect, path: &crate::model::Path, restart: &str, user: &str, dir_exists: bool) -> CheckView {
     let subject = Some(path.name.as_str());
+    if dialect == Dialect::PowerShell {
+        return powershell_restart_check(session, path, restart, user, dir_exists);
+    }
     let (sudo, programs) = restart_programs(dialect, restart);
     if sudo && dialect == Dialect::Posix {
         let requests = sudo_requests(restart);
@@ -594,22 +593,14 @@ fn restart_check(session: &Session, dialect: Dialect, path: &crate::model::Path,
         return CheckView::ok(PATHS, "restart", subject, format!("restart `{restart}` - shell built-ins only"));
     }
     if !dir_exists {
-        return CheckView::info(
-            PATHS,
-            "restart",
-            subject,
-            format!(
-                "restart `{restart}` runs in {}, which a deploy creates first - asked after the first deploy",
-                path.dir
-            ),
-        );
+        return asked_later(path, restart);
     }
     let missing: Vec<&str> = programs
         .iter()
         .filter(|program| {
             let lookup = match dialect {
                 Dialect::Posix => format!("sh -c {}", dialect.quote(&format!("command -v {}", dialect.quote(program)))),
-                Dialect::Windows => format!("where {}", dialect.quote(program)),
+                Dialect::Windows | Dialect::PowerShell => format!("where {}", dialect.quote(program)),
             };
             remote::exec(session, &dialect.run_in(&path.dir, &lookup)).is_err()
         })
@@ -619,10 +610,71 @@ fn restart_check(session: &Session, dialect: Dialect, path: &crate::model::Path,
         let there = if programs.len() == 1 { "is there" } else { "are there" };
         return CheckView::ok(PATHS, "restart", subject, format!("restart `{restart}` - {} {there}", programs.join(", ")));
     }
+    not_found(path, restart, &missing, user)
+}
+
+/// [`restart_check`] on a server that answers with PowerShell, by PowerShell
+/// itself: it reads the command as it will at the deploy, and says of each
+/// name in it whether it knows it - a program, a cmdlet, or a function of the
+/// account's profile. A command written for `cmd.exe` is mostly caught by the
+/// reading alone: Windows PowerShell has no `&&`.
+fn powershell_restart_check(session: &Session, path: &crate::model::Path, restart: &str, user: &str, dir_exists: bool) -> CheckView {
+    let subject = Some(path.name.as_str());
+    let script = format!(
+        "try {{ [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false }} catch {{ }}\n\
+         $errors = $null\n\
+         $read = [Management.Automation.Language.Parser]::ParseInput({}, [ref]$null, [ref]$errors)\n\
+         foreach ($e in $errors) {{ 'error=' + $e.Message }}\n\
+         $names = $read.FindAll({{ $args[0] -is [Management.Automation.Language.CommandAst] }}, $true) | ForEach-Object {{ $_.GetCommandName() }} | Where-Object {{ $_ }} | Select-Object -Unique\n\
+         foreach ($n in $names) {{ if (Get-Command -Name ([Management.Automation.WildcardPattern]::Escape($n)) -ErrorAction SilentlyContinue) {{ 'there=' + $n }} else {{ 'missing=' + $n }} }}\n\
+         exit 0",
+        crate::shell::powershell_literal(restart)
+    );
+    let dir = if dir_exists { path.dir.as_str() } else { "." };
+    let reply = match remote::exec(session, &Dialect::PowerShell.run_in(dir, &script)) {
+        Ok(reply) => reply,
+        Err(err) => return CheckView::warn(PATHS, "restart", subject, format!("restart `{restart}` could not be asked about: {err:#}")),
+    };
+    let said = |key: &str| -> Vec<&str> { reply.lines().filter_map(|line| line.trim().strip_prefix(key)).collect() };
+    if let Some(error) = said("error=").first() {
+        return CheckView::fail(PATHS, "restart", subject, format!("restart `{restart}` - PowerShell does not read it: {error}")).fix(format!(
+            "write it for PowerShell, which answers SSH there: turnout path edit {} --restart CMD",
+            path.name
+        ));
+    }
+    let (there, missing) = (said("there="), said("missing="));
+    match (missing.is_empty(), dir_exists) {
+        (true, _) => {}
+        (false, true) => return not_found(path, restart, &missing, user),
+        (false, false) => return asked_later(path, restart),
+    }
+    let found = match there.len() {
+        0 => "runs no program".to_string(),
+        1 => format!("{} is there", there[0]),
+        _ => format!("{} are there", there.join(", ")),
+    };
+    CheckView::ok(PATHS, "restart", subject, format!("restart `{restart}` - {found}"))
+}
+
+/// A restart that names something no directory has yet to be looked for in.
+fn asked_later(path: &crate::model::Path, restart: &str) -> CheckView {
+    CheckView::info(
+        PATHS,
+        "restart",
+        Some(path.name.as_str()),
+        format!(
+            "restart `{restart}` runs in {}, which a deploy creates first - asked after the first deploy",
+            path.dir
+        ),
+    )
+}
+
+/// A restart that names what is not on the server.
+fn not_found(path: &crate::model::Path, restart: &str, missing: &[&str], user: &str) -> CheckView {
     CheckView::fail(
         PATHS,
         "restart",
-        subject,
+        Some(path.name.as_str()),
         format!(
             "restart `{restart}` - {} {} not found for {user}",
             missing.join(", "),
@@ -651,7 +703,7 @@ fn restart_programs(dialect: Dialect, command: &str) -> (bool, Vec<String>) {
         sudo |= uses_sudo;
         let builtin = match dialect {
             Dialect::Posix => POSIX_BUILTINS.contains(&program.as_str()),
-            Dialect::Windows => CMD_BUILTINS.contains(&program.to_ascii_lowercase().as_str()),
+            Dialect::Windows | Dialect::PowerShell => CMD_BUILTINS.contains(&program.to_ascii_lowercase().as_str()),
         };
         if !builtin && !programs.contains(&program) {
             programs.push(program);
@@ -1306,46 +1358,87 @@ mod tests {
     /// on Windows - the way sshd runs them on a server.
     #[test]
     fn the_probe_scripts_answer_through_a_real_shell() {
-        let stand = crate::ssh::tests::Stand::spawn_shell();
+        for stand in crate::ssh::tests::Stand::every_shell() {
+            let session = stand.session();
+            let dialect = stand.dialect(&session);
+            let root = tempfile::tempdir().unwrap();
+            let existing = root.path().join("site");
+            std::fs::create_dir(&existing).unwrap();
+            let dir = existing.display().to_string();
+
+            let probed = read_probe(&remote::exec(&session, &probe_command(dialect, &dir)).unwrap());
+            assert!(probed.exists && probed.writable, "{probed:?}");
+            assert!(probed.free_kib.is_some_and(|free| free > 0), "{probed:?}");
+            assert!(probed.user.is_some(), "{probed:?}");
+            assert_eq!(std::fs::read_dir(&existing).unwrap().count(), 0, "the probe file stayed behind");
+
+            // A directory a deploy would create: its nearest parent answers.
+            let missing = existing.join("not").join("yet").display().to_string();
+            let probed = read_probe(&remote::exec(&session, &probe_command(dialect, &missing)).unwrap());
+            assert!(!probed.exists && probed.writable, "{probed:?}");
+            assert_eq!(std::path::Path::new(&probed.dir), existing.as_path(), "{probed:?}");
+
+            let path = crate::model::Path {
+                name: "site".into(),
+                dir: dir.clone(),
+                restart: Some(if cfg!(windows) { "cmd /C exit 0".into() } else { "sh -c true".into() }),
+            };
+            let checks = path_checks(&session, dialect, "deploy", &path, None);
+            let state = |check: &str| checks.iter().find(|c| c.check == check).map(|c| c.state);
+            assert_eq!(state("writable"), Some(State::Ok), "{checks:?}");
+            assert!(matches!(state("disk"), Some(State::Ok | State::Warn)), "{checks:?}");
+            assert_eq!(state("restart"), Some(State::Ok), "{checks:?}");
+
+            let gone = crate::model::Path {
+                restart: Some("no-such-program-anywhere --restart".into()),
+                ..path
+            };
+            let checks = path_checks(&session, dialect, "deploy", &gone, None);
+            let restart = checks.iter().find(|c| c.check == "restart").unwrap();
+            assert_eq!(restart.state, State::Fail, "{checks:?}");
+            assert!(restart.message.contains("no-such-program-anywhere is not found"), "{}", restart.message);
+        }
+    }
+
+    /// PowerShell says of a restart what it will make of it: a cmdlet and a
+    /// script in the deploy directory are there, a name it does not know is
+    /// not, and a line it cannot read is named before a deploy sends it.
+    #[cfg(windows)]
+    #[test]
+    fn powershell_reads_its_own_restart() {
+        let stand = crate::ssh::tests::Stand::every_shell().pop().unwrap();
         let session = stand.session();
-        let dialect = crate::shell::read_probe(&session.exec(crate::shell::PROBE).unwrap());
-        assert_eq!(dialect, if cfg!(windows) { Dialect::Windows } else { Dialect::Posix });
-        let root = tempfile::tempdir().unwrap();
-        let existing = root.path().join("site");
-        std::fs::create_dir(&existing).unwrap();
-        let dir = existing.display().to_string();
-
-        let probed = read_probe(&remote::exec(&session, &probe_command(dialect, &dir)).unwrap());
-        assert!(probed.exists && probed.writable, "{probed:?}");
-        assert!(probed.free_kib.is_some_and(|free| free > 0), "{probed:?}");
-        assert!(probed.user.is_some(), "{probed:?}");
-        assert_eq!(std::fs::read_dir(&existing).unwrap().count(), 0, "the probe file stayed behind");
-
-        // A directory a deploy would create: its nearest parent answers.
-        let missing = existing.join("not").join("yet").display().to_string();
-        let probed = read_probe(&remote::exec(&session, &probe_command(dialect, &missing)).unwrap());
-        assert!(!probed.exists && probed.writable, "{probed:?}");
-        assert_eq!(std::path::Path::new(&probed.dir), existing.as_path(), "{probed:?}");
-
+        assert_eq!(stand.dialect(&session), Dialect::PowerShell);
+        let site = stand.home().join("site");
+        std::fs::create_dir(&site).unwrap();
+        std::fs::write(site.join("up.ps1"), "").unwrap();
         let path = crate::model::Path {
             name: "site".into(),
-            dir: dir.clone(),
-            restart: Some(if cfg!(windows) { "cmd /C exit 0".into() } else { "sh -c true".into() }),
+            dir: site.display().to_string(),
+            restart: None,
         };
-        let checks = path_checks(&session, dialect, "deploy", &path, None);
-        let state = |check: &str| checks.iter().find(|c| c.check == check).map(|c| c.state);
-        assert_eq!(state("writable"), Some(State::Ok), "{checks:?}");
-        assert!(matches!(state("disk"), Some(State::Ok | State::Warn)), "{checks:?}");
-        assert_eq!(state("restart"), Some(State::Ok), "{checks:?}");
+        let check = |restart: &str, dir_exists: bool| restart_check(&session, Dialect::PowerShell, &path, restart, "deploy", dir_exists);
 
-        let gone = crate::model::Path {
-            restart: Some("no-such-program-anywhere --restart".into()),
-            ..path
-        };
-        let checks = path_checks(&session, dialect, "deploy", &gone, None);
-        let restart = checks.iter().find(|c| c.check == "restart").unwrap();
-        assert_eq!(restart.state, State::Fail, "{checks:?}");
-        assert!(restart.message.contains("no-such-program-anywhere is not found"), "{}", restart.message);
+        let well = check("if (Test-Path up.ps1) { .\\up.ps1 | Out-Null }; whoami", true);
+        assert_eq!(well.state, State::Ok, "{well:?}");
+        assert!(well.message.ends_with("Test-Path, .\\up.ps1, Out-Null, whoami are there"), "{}", well.message);
+        assert_eq!(check("$x = 1", true).message, "restart `$x = 1` - runs no program");
+        let missing = check("no-such-program-anywhere 'a | b'", true);
+        assert_eq!(missing.state, State::Fail);
+        assert!(missing.message.contains("no-such-program-anywhere is not found"), "{}", missing.message);
+        let unread = check("net stop web && net start web", true);
+        assert_eq!(unread.state, State::Fail);
+        assert!(
+            unread.message.contains("PowerShell does not read it") && unread.message.contains("&&"),
+            "{}",
+            unread.message
+        );
+
+        // Before the first deploy there is no directory to look in: what does
+        // not depend on it is said, and the rest waits.
+        assert_eq!(check("Get-Service", false).state, State::Ok);
+        assert_eq!(check(".\\up.ps1", false).state, State::Info);
+        assert_eq!(check("a && b", false).state, State::Fail);
     }
 
     /// A directory the account cannot write to fails, with the command that
@@ -1382,8 +1475,10 @@ mod tests {
         assert_eq!(grant(Dialect::Posix, "/var/www/app", "deploy"), "sudo chown -R deploy '/var/www/app'");
         assert_eq!(
             grant(Dialect::Windows, "C:\\inetpub\\api", "deploy"),
-            "icacls \"C:\\inetpub\\api\" /grant deploy:(OI)(CI)M"
+            "icacls \"C:\\inetpub\\api\" /grant \"deploy:(OI)(CI)M\""
         );
+        // Windows PowerShell has no `&&`.
+        assert!(!create(Dialect::PowerShell, "C:\\inetpub\\api", "deploy").contains("&&"));
         assert!(create(Dialect::Posix, "/srv/x", "deploy").starts_with("sudo mkdir -p '/srv/x'"));
     }
 }

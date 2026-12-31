@@ -397,7 +397,7 @@ impl Car<'_> {
         let target = self.target;
         let attempt = || -> Result<()> {
             let session = (means.connect)(target)?;
-            let dialect = remote::dialect(&session, &target.server)?;
+            let dialect = remote::dialect(&session, &target.server);
             if options.backup {
                 crate::commands::backup::keep_only(&session, dialect, target);
                 return Ok(());
@@ -489,7 +489,7 @@ fn way_back(target: &Resolved, artifact: &Artifact, env: Option<&StandEnv>, opti
     let (path, name) = (&target.path, label(target));
     let step = Step::start(format!("Looking at {name} ..."));
     let session = (means.connect)(target)?;
-    let dialect = remote::dialect(&session, &target.server)?;
+    let dialect = remote::dialect(&session, &target.server);
     remote::check_quotable(dialect, &[&path.dir])?;
     let recorded = history::running(records, &target.server.name, &path.dir)
         .filter(|record| record.outcome == Outcome::Deployed && record.app == target.app.name)

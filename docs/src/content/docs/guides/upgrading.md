@@ -53,7 +53,7 @@ A filesystem root - `/`, `C:\`, a bare `\\server\share` - is no longer accepted 
 | --- | --- | --- |
 | a server it never connected to before | trusts the key on first contact and writes it into `~/.ssh/known_hosts`, as `ssh -o StrictHostKeyChecking=accept-new` does | nothing - or, where the machine's own file is not the one to write, `TURNOUT_KNOWN_HOSTS=FILE` |
 | a server reinstalled with new host keys | refuses every command: `refusing to connect ... its host key has changed` | compare the fingerprint with the server's own, then `turnout server trust NAME --yes` |
-| a server whose sshd answers with PowerShell | refuses with the registry line that points sshd back at `cmd.exe`, where 0.27 sent it commands for `sh` | point `DefaultShell` back at `cmd.exe` on the server |
+| a server whose sshd answers with PowerShell | refuses with the registry line that points sshd back at `cmd.exe`, where 0.27 sent it commands for `sh` | point `DefaultShell` back at `cmd.exe` on the server - or upgrade: 1.10 [works with PowerShell](/turnout/concepts/windows-servers/#powershell-as-the-ssh-shell) |
 
 An import also refuses two things it took before: an app whose allow-list names a server neither on this machine nor in the file, and a target whose server its app may not use. And `key setup` uses a key already at the path it would generate one at, when that key opens without a passphrase, instead of refusing it.
 

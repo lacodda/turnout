@@ -612,7 +612,7 @@ fn put_back_over_ssh(target: &Resolved, backup: &str, means: &Means, reached: &m
     let where_to = target.connection_label();
     let step = Step::start(format!("Connecting to {where_to} ..."));
     let mut session = connect()?;
-    let dialect = remote::dialect(&session, &target.server)?;
+    let dialect = remote::dialect(&session, &target.server);
     step.done(format!("Connected to {where_to}"));
     let after = roll_back(&mut session, dialect, target, backup, &connect, reached)?;
     // It stays, as the one a failed check rolled back to does - and counts
@@ -885,7 +885,7 @@ fn deploy_over_ssh(target: &Resolved, shipment: &Shipment, options: &Options, re
     // the dialect this answers with. Under the same step - it is a round trip
     // on a first contact, and a silent one would look like a hang.
     step.update("Detecting the server shell ...");
-    let dialect = remote::dialect(&session, server)?;
+    let dialect = remote::dialect(&session, server);
     step.done(format!("Connected to {where_to}"));
     remote::check_quotable(dialect, &[&path.dir])?;
 
@@ -1429,7 +1429,7 @@ pub(crate) fn compare_all(targets: &[Resolved], artifacts: &[Artifact], clear: b
         let apart = env.as_ref().and_then(|env| beneath(&path.dir, &env.file));
         if json {
             let session = remote::connect(&target.server, &target.credential)?;
-            let dialect = remote::dialect(&session, &target.server)?;
+            let dialect = remote::dialect(&session, &target.server);
             remote::check_quotable(dialect, &[&path.dir])?;
             all.push(Compared {
                 target: label(target),
@@ -1444,7 +1444,7 @@ pub(crate) fn compare_all(targets: &[Resolved], artifacts: &[Artifact], clear: b
         let where_to = target.connection_label();
         let step = Step::start(format!("Connecting to {where_to} ..."));
         let session = remote::connect(&target.server, &target.credential)?;
-        let dialect = remote::dialect(&session, &target.server)?;
+        let dialect = remote::dialect(&session, &target.server);
         step.done(format!("Connected to {where_to}"));
         remote::check_quotable(dialect, &[&path.dir])?;
         let step = Step::start(format!("Comparing {} files with {} ...", artifact.plan.files, path.dir));
@@ -1579,7 +1579,7 @@ fn no_tar_note(dialect: Dialect) -> String {
         Dialect::Posix => "the server has no usable tar".to_string(),
         // On Windows the probe is young enough that a failure is at least as
         // likely to be ours as the server's; say both.
-        Dialect::Windows => {
+        Dialect::Windows | Dialect::PowerShell => {
             "tar did not answer on this Windows server (it ships with one since Windows 10 1803 - if it is there, this is a turnout bug)".to_string()
         }
     }
@@ -1900,62 +1900,64 @@ pub(crate) mod tests {
     /// no archive behind.
     #[test]
     fn a_deploy_that_fails_its_check_is_rolled_back() {
-        let stand = crate::ssh::tests::Stand::spawn_shell();
-        let connect = || Ok(stand.session());
-        let server = tempfile::tempdir().unwrap();
-        let site = server.path().join("site");
-        let dir = site.display().to_string();
-        let (restart, probe) = if cfg!(windows) {
-            ("echo restarted> restarted.txt", "findstr ok health.txt")
-        } else {
-            ("echo restarted > restarted.txt", "grep -q ok health.txt")
-        };
-        let check = HealthCheck {
-            probe: Probe::Command(probe.into()),
-            wait: Some(1),
-        };
-        let target = a_target(&dir, Some(restart), Some(check), "http://127.0.0.1:1");
-        let options = Options::default();
+        for stand in crate::ssh::tests::Stand::every_shell() {
+            let connect = || Ok(stand.session());
+            let server = tempfile::tempdir().unwrap();
+            let site = server.path().join("site");
+            let dir = site.display().to_string();
+            let (restart, probe) = if cfg!(windows) {
+                // A blank before `>`: PowerShell reads `restarted>` as a word.
+                ("echo restarted > restarted.txt", "findstr ok health.txt")
+            } else {
+                ("echo restarted > restarted.txt", "grep -q ok health.txt")
+            };
+            let check = HealthCheck {
+                probe: Probe::Command(probe.into()),
+                wait: Some(1),
+            };
+            let target = a_target(&dir, Some(restart), Some(check), "http://127.0.0.1:1");
+            let options = Options::default();
 
-        let (_v1, first) = a_build(&[("health.txt", "ok"), ("index.html", "v1")]);
-        let mut report = Report::default();
-        deploy_over_ssh(&target, &Shipment::of(&first), &options, &mut report, &connect).expect("a healthy first deploy");
-        assert!(site.join("restarted.txt").is_file(), "the restart ran in the deploy directory");
-        let restart_kept = report.restart.as_ref().expect("the record keeps the restart");
-        assert!(restart_kept.ok && restart_kept.command == restart, "{restart_kept:?}");
-        assert_eq!(
-            report.check,
-            Some(history::Check {
-                ok: true,
-                answer: "exit 0".into()
-            })
-        );
-        assert!(backups(&site).is_empty(), "a first deploy has nothing to back up: {:?}", backups(&site));
+            let (_v1, first) = a_build(&[("health.txt", "ok"), ("index.html", "v1")]);
+            let mut report = Report::default();
+            deploy_over_ssh(&target, &Shipment::of(&first), &options, &mut report, &connect).expect("a healthy first deploy");
+            assert!(site.join("restarted.txt").is_file(), "the restart ran in the deploy directory");
+            let restart_kept = report.restart.as_ref().expect("the record keeps the restart");
+            assert!(restart_kept.ok && restart_kept.command == restart, "{restart_kept:?}");
+            assert_eq!(
+                report.check,
+                Some(history::Check {
+                    ok: true,
+                    answer: "exit 0".into()
+                })
+            );
+            assert!(backups(&site).is_empty(), "a first deploy has nothing to back up: {:?}", backups(&site));
 
-        let (_v2, broken) = a_build(&[("health.txt", "down"), ("index.html", "v2"), ("only-in-v2.js", "x")]);
-        let mut report = Report::default();
-        let err = format!(
-            "{:#}",
-            deploy_over_ssh(&target, &Shipment::of(&broken), &options, &mut report, &connect).unwrap_err()
-        );
-        assert!(err.contains("the health check failed"), "{err}");
-        assert!(err.contains("rolled back to"), "{err}");
-        assert!(err.contains("the stand works again"), "the old build passes the check: {err}");
-        assert!(report.reached == Reached::RolledBack);
-        assert!(
-            report.check.as_ref().is_some_and(|check| !check.ok),
-            "the failed answer is kept: {:?}",
-            report.check
-        );
-        assert_eq!(std::fs::read_to_string(site.join("index.html")).unwrap(), "v1", "the first build is back");
-        assert!(!site.join("only-in-v2.js").exists(), "nothing of the failed deploy stays");
-        assert_eq!(backups(&site).len(), 1, "the archive the stand was rolled back to is kept");
+            let (_v2, broken) = a_build(&[("health.txt", "down"), ("index.html", "v2"), ("only-in-v2.js", "x")]);
+            let mut report = Report::default();
+            let err = format!(
+                "{:#}",
+                deploy_over_ssh(&target, &Shipment::of(&broken), &options, &mut report, &connect).unwrap_err()
+            );
+            assert!(err.contains("the health check failed"), "{err}");
+            assert!(err.contains("rolled back to"), "{err}");
+            assert!(err.contains("the stand works again"), "the old build passes the check: {err}");
+            assert!(report.reached == Reached::RolledBack);
+            assert!(
+                report.check.as_ref().is_some_and(|check| !check.ok),
+                "the failed answer is kept: {:?}",
+                report.check
+            );
+            assert_eq!(std::fs::read_to_string(site.join("index.html")).unwrap(), "v1", "the first build is back");
+            assert!(!site.join("only-in-v2.js").exists(), "nothing of the failed deploy stays");
+            assert_eq!(backups(&site).len(), 1, "the archive the stand was rolled back to is kept");
 
-        let (_v3, fixed) = a_build(&[("health.txt", "ok"), ("index.html", "v3")]);
-        let mut report = Report::default();
-        deploy_over_ssh(&target, &Shipment::of(&fixed), &options, &mut report, &connect).expect("a healthy deploy");
-        assert_eq!(std::fs::read_to_string(site.join("index.html")).unwrap(), "v3");
-        assert_eq!(backups(&site).len(), 1, "a rollback backup goes once the check passes: {:?}", backups(&site));
+            let (_v3, fixed) = a_build(&[("health.txt", "ok"), ("index.html", "v3")]);
+            let mut report = Report::default();
+            deploy_over_ssh(&target, &Shipment::of(&fixed), &options, &mut report, &connect).expect("a healthy deploy");
+            assert_eq!(std::fs::read_to_string(site.join("index.html")).unwrap(), "v3");
+            assert_eq!(backups(&site).len(), 1, "a rollback backup goes once the check passes: {:?}", backups(&site));
+        }
     }
 
     /// An app whose turnout.json describes a stand has its port handed to
@@ -1963,37 +1965,40 @@ pub(crate) mod tests {
     /// and a health command - the compose file publishes `${STAND_PORT}`.
     #[test]
     fn a_stand_s_commands_are_handed_its_port() {
-        let stand = crate::ssh::tests::Stand::spawn_shell();
-        let connect = || Ok(stand.session());
-        let server = tempfile::tempdir().unwrap();
-        let site = server.path().join("site");
-        let (restart, probe) = if cfg!(windows) {
-            ("set STAND_PORT> port.txt", "set STAND_PORT | findstr /x STAND_PORT=8100")
-        } else {
-            ("echo \"$STAND_PORT\" > port.txt", "test \"$STAND_PORT\" = 8100")
-        };
-        let check = HealthCheck {
-            probe: Probe::Command(probe.into()),
-            wait: Some(1),
-        };
-        let mut target = a_target(&site.display().to_string(), Some(restart), Some(check), "http://127.0.0.1:1");
-        target.stand_port = Some(8100);
-        let options = Options {
-            backup: false,
-            clear: false,
-            no_archive: false,
-            ..Options::default()
-        };
-        let (_build, build) = a_build(&[("index.html", "v1")]);
-        let mut report = Report::default();
-        deploy_over_ssh(&target, &Shipment::of(&build), &options, &mut report, &connect).expect("the check sees the port");
-        let written = std::fs::read_to_string(site.join("port.txt")).unwrap();
-        assert!(written.contains("8100"), "the restart sees the port: {written:?}");
-        assert_eq!(
-            report.restart.as_ref().map(|r| r.command.as_str()),
-            Some(restart),
-            "the record keeps the command as written"
-        );
+        for stand in crate::ssh::tests::Stand::every_shell() {
+            let connect = || Ok(stand.session());
+            let server = tempfile::tempdir().unwrap();
+            let site = server.path().join("site");
+            let (restart, probe) = if stand.is_powershell() {
+                ("Set-Content port.txt $env:STAND_PORT", "if ($env:STAND_PORT -ne 8100) { throw 'no port' }")
+            } else if cfg!(windows) {
+                ("set STAND_PORT> port.txt", "set STAND_PORT | findstr /x STAND_PORT=8100")
+            } else {
+                ("echo \"$STAND_PORT\" > port.txt", "test \"$STAND_PORT\" = 8100")
+            };
+            let check = HealthCheck {
+                probe: Probe::Command(probe.into()),
+                wait: Some(1),
+            };
+            let mut target = a_target(&site.display().to_string(), Some(restart), Some(check), "http://127.0.0.1:1");
+            target.stand_port = Some(8100);
+            let options = Options {
+                backup: false,
+                clear: false,
+                no_archive: false,
+                ..Options::default()
+            };
+            let (_build, build) = a_build(&[("index.html", "v1")]);
+            let mut report = Report::default();
+            deploy_over_ssh(&target, &Shipment::of(&build), &options, &mut report, &connect).expect("the check sees the port");
+            let written = std::fs::read_to_string(site.join("port.txt")).unwrap();
+            assert!(written.contains("8100"), "the restart sees the port: {written:?}");
+            assert_eq!(
+                report.restart.as_ref().map(|r| r.command.as_str()),
+                Some(restart),
+                "the record keeps the command as written"
+            );
+        }
     }
 
     /// A first deploy that fails its check has nothing to go back to, and

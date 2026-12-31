@@ -1,5 +1,6 @@
 //! Against a real Windows server: OpenSSH Server answering with `cmd.exe`, as
-//! it does out of the box.
+//! it does out of the box, and then with Windows PowerShell and PowerShell 7,
+//! as it does once its `DefaultShell` says so.
 //!
 //! The unit tests run every Windows command through a real `cmd.exe`, behind
 //! an SSH server written for the tests. What they cannot show is the real
@@ -35,6 +36,8 @@ struct Stand {
     admin: Account,
     second_admin: Account,
     user: Account,
+    /// Whether sshd was given a PowerShell to answer with.
+    powershell: bool,
 }
 
 fn required(name: &str) -> String {
@@ -55,7 +58,18 @@ impl Stand {
             admin: account("TURNOUT_E2E_ADMIN"),
             second_admin: account("TURNOUT_E2E_SECOND_ADMIN"),
             user: account("TURNOUT_E2E_USER"),
+            powershell: match required("TURNOUT_E2E_SHELL").as_str() {
+                "cmd" => false,
+                "powershell" => true,
+                other => panic!("TURNOUT_E2E_SHELL is {other}, not cmd or powershell"),
+            },
         }
+    }
+
+    /// The command for the shell that answers: a restart, a health command
+    /// and what `exec` is given are written for it.
+    fn says<'a>(&self, cmd: &'a str, powershell: &'a str) -> &'a str {
+        if self.powershell { powershell } else { cmd }
     }
 }
 
@@ -75,6 +89,14 @@ fn ok(data: &Path, args: &[&str]) -> String {
     let text = printed(&output);
     assert!(output.status.success(), "turnout {} failed ({}):\n{text}", args.join(" "), output.status);
     text
+}
+
+/// [`ok`], with stdout alone: `exec` announces its command on stderr, and
+/// what is looked for may be in it.
+fn printed_by(data: &Path, args: &[&str]) -> String {
+    let output = turnout(data).args(args).output().unwrap();
+    assert!(output.status.success(), "turnout {} failed:\n{}", args.join(" "), printed(&output));
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 /// Run turnout and insist it failed; returns what it printed.
@@ -237,7 +259,7 @@ fn a_windows_server_lives_through_every_kind_of_deploy() {
             "--dir",
             &site.display().to_string(),
             "--restart",
-            "echo restarted>restarted.txt",
+            stand.says("echo restarted>restarted.txt", "Set-Content restarted.txt restarted"),
         ],
     );
     ok(data, &["app", "add", "web", "--path", &project.display().to_string(), "--dist", "dist"]);
@@ -258,9 +280,10 @@ fn a_windows_server_lives_through_every_kind_of_deploy() {
         ],
     );
 
-    // cmd.exe answers, and passes its exit code through.
-    let said = ok(data, &["exec", "win", "--", "echo", "%COMSPEC%"]);
-    assert!(said.to_ascii_lowercase().contains("cmd.exe"), "{said}");
+    // The shell sshd was given answers, and passes its exit code through.
+    let said = printed_by(data, &["exec", "win", "--", "echo", "%COMSPEC%", "$PSHOME"]).to_ascii_lowercase();
+    assert!(said.contains("cmd.exe") != stand.powershell, "{said}");
+    assert!(said.contains("powershell") == stand.powershell, "{said}");
     let output = turnout(data).args(["exec", "win", "--", "exit", "3"]).output().unwrap();
     assert_eq!(output.status.code(), Some(3), "{}", printed(&output));
 
@@ -279,9 +302,16 @@ fn a_windows_server_lives_through_every_kind_of_deploy() {
     assert_landed(&site, FIRST_BUILD);
     assert!(site.join("restarted.txt").exists(), "the restart did not run in the deploy directory:\n{said}");
     let server = json(data, &["server", "show", "win", "--json"]);
-    assert_eq!(server["shell"], "windows", "the probe should have found cmd.exe: {server:#}");
-    let said = ok(data, &["exec", "web-win", "--", "cd"]);
+    assert_eq!(server["shell"], stand.says("windows", "powershell"), "{server:#}");
+    let said = printed_by(data, &["exec", "web-win", "--", stand.says("cd", "(Get-Location).Path")]);
     assert!(said.contains(&site.display().to_string()), "exec on a target runs in its directory:\n{said}");
+    // Now that there is a directory to run it in, the restart is asked about.
+    let view: serde_json::Value = {
+        let output = turnout(data).args(["doctor", "--server", "win", "--json"]).output().unwrap();
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|err| panic!("{err}: {}", printed(&output)))
+    };
+    let restart = view["checks"].as_array().unwrap().iter().find(|check| check["check"] == "restart");
+    assert_eq!(restart.map(|check| check["state"].clone()), Some("ok".into()), "{view:#}");
 
     // The comparison asks the server's files, hashed by .NET there.
     build(&dist, SECOND_BUILD);
@@ -426,12 +456,25 @@ fn a_restart_outlives_the_connection_that_started_it() {
 
     for (credential, account) in [("admin", &stand.admin), ("user", &stand.user)] {
         add_login(data, credential, account);
-        let home = ok(data, &["exec", "win", "--credential", credential, "--", "echo", "%USERPROFILE%"]);
+        let home = printed_by(
+            data,
+            &[
+                "exec",
+                "win",
+                "--credential",
+                credential,
+                "--",
+                stand.says("echo %USERPROFILE%", "$env:USERPROFILE"),
+            ],
+        );
         let home = PathBuf::from(home.lines().last().unwrap().trim());
         let site = home.join("outlives");
         let runs = home.join(".turnout").join("runs");
         // Ten seconds, a word before them and a word after.
-        let restart = "echo begun>begun.txt& echo step one& ping -n 11 127.0.0.1 >nul & echo ended>ended.txt& echo step two";
+        let restart = stand.says(
+            "echo begun>begun.txt& echo step one& ping -n 11 127.0.0.1 >nul & echo ended>ended.txt& echo step two",
+            "Set-Content begun.txt begun; 'step one'; Start-Sleep 10; Set-Content ended.txt ended; 'step two'",
+        );
         ok(data, &["path", "add", credential, "--dir", &site.display().to_string(), "--restart", restart]);
         let target = format!("web-{credential}");
         ok(
@@ -616,7 +659,7 @@ impl Drop for GeneratedKey {
 /// server: the new key signs in, the old one does not, and the file sshd
 /// reads - `type`d by the account itself - holds the new key once and the old
 /// one nowhere. Returns the file, for what else a test wants to see in it.
-fn rotate_and_prove(data: &Path, credential: &str, account: &Account, first: &GeneratedKey, file: &str) -> String {
+fn rotate_and_prove(stand: &Stand, data: &Path, credential: &str, account: &Account, first: &GeneratedKey, file: &str) -> String {
     // The rotation goes to every server the credential signs in to.
     ok(data, &["server", "edit", "win", "--credential", credential]);
     let old_public = first.public();
@@ -645,15 +688,11 @@ fn rotate_and_prove(data: &Path, credential: &str, account: &Account, first: &Ge
     let body = |public: &str| public.split_whitespace().nth(1).unwrap().to_string();
     assert_eq!(held.matches(&body(&rotated.public())).count(), 1, "the new key, once:\n{held}");
     assert_eq!(held.matches(&body(&old_public)).count(), 0, "the old key, nowhere:\n{held}");
-    // Only what the command printed: `exec` announces the command itself on
-    // stderr, with the word this looks for in it.
-    let beside = turnout(data)
-        .args(["exec", "win", "--credential", credential, "--"])
-        .arg(format!("if exist {file}.turnout-new echo left-behind"))
-        .output()
-        .unwrap();
-    assert!(beside.status.success(), "{}", printed(&beside));
-    let beside = String::from_utf8_lossy(&beside.stdout).into_owned();
+    let (cmd, powershell) = (
+        format!("if exist {file}.turnout-new echo left-behind"),
+        format!("if (Test-Path {file}.turnout-new) {{ 'left-behind' }}"),
+    );
+    let beside = printed_by(data, &["exec", "win", "--credential", credential, "--", stand.says(&cmd, &powershell)]);
     assert!(!beside.contains("left-behind"), "the file written beside it is gone");
     held
 }
@@ -685,7 +724,7 @@ fn a_deploy_writes_the_stand_its_variables() {
             "--dir",
             &site.display().to_string(),
             "--restart",
-            "copy /y .env seen-by-restart.txt >nul",
+            stand.says("copy /y .env seen-by-restart.txt >nul", "Copy-Item .env seen-by-restart.txt -Force"),
         ],
     );
     ok(data, &["app", "add", "web", "--path", &project.display().to_string(), "--dist", "dist"]);
@@ -824,7 +863,14 @@ fn administrators_share_one_key_file_and_each_signs_in_with_their_own_key() {
     // The first administrator's key is rotated. The file is everybody's: the
     // second administrator's key stays in it, and sshd still reads it for
     // both - replaced whole, it has kept the ACL it is only read under.
-    let held = rotate_and_prove(data, &first, &stand.admin, &generated, r"C:\ProgramData\ssh\administrators_authorized_keys");
+    let held = rotate_and_prove(
+        &stand,
+        data,
+        &first,
+        &stand.admin,
+        &generated,
+        r"C:\ProgramData\ssh\administrators_authorized_keys",
+    );
     let body = own_public.split_whitespace().nth(1).unwrap();
     assert_eq!(held.matches(body).count(), 1, "the other administrator's key stays:\n{held}");
     ok(data, &["key", "check", "win", "--credential", second]);
@@ -848,10 +894,8 @@ fn an_ordinary_account_keeps_its_key_in_its_own_profile() {
     assert_eq!(credential_auth(data, &credential), "key");
 
     // Signed in by key, the account reads its own file back.
-    let said = ok(
-        data,
-        &["exec", "win", "--credential", &credential, "--", r"type %USERPROFILE%\.ssh\authorized_keys"],
-    );
+    let own_file = stand.says(r"%USERPROFILE%\.ssh\authorized_keys", r"$env:USERPROFILE\.ssh\authorized_keys");
+    let said = ok(data, &["exec", "win", "--credential", &credential, "--", &format!("type {own_file}")]);
     let body = generated.public().split_whitespace().nth(1).unwrap().to_string();
     assert_eq!(said.matches(&body).count(), 1, "{said}");
 
@@ -859,10 +903,7 @@ fn an_ordinary_account_keeps_its_key_in_its_own_profile() {
     // credential already signs in by key, and the server refuses that key:
     // the setup signs in with the password still stored and puts it there.
     // Up to v1.6 it stopped at the refused key.
-    ok(
-        data,
-        &["exec", "win", "--credential", &credential, "--", r"del %USERPROFILE%\.ssh\authorized_keys"],
-    );
+    ok(data, &["exec", "win", "--credential", &credential, "--", &format!("del {own_file}")]);
     let said = fails(data, &["key", "check", "win", "--credential", &credential]);
     assert!(said.contains("rejected the credential"), "{said}");
     let said = ok(data, &["key", "setup", "win", "--credential", &credential]);
@@ -871,5 +912,5 @@ fn an_ordinary_account_keeps_its_key_in_its_own_profile() {
     ok(data, &["key", "check", "win", "--credential", &credential]);
 
     // And replaces it there.
-    rotate_and_prove(data, &credential, &stand.user, &generated, r"%USERPROFILE%\.ssh\authorized_keys");
+    rotate_and_prove(&stand, data, &credential, &stand.user, &generated, own_file);
 }

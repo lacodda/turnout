@@ -67,7 +67,7 @@ pub fn setup(server_name: Option<String>, credential_name: Option<String>, key_p
 
     // 4. Where the key goes. Both answers come from the server rather than
     //    from a guess: the shell it speaks, and the home of the account.
-    let dialect = remote::dialect(&session, &server)?;
+    let dialect = remote::dialect(&session, &server);
     keysetup::check_line(&key.public)?;
     let placed = locate(&session, dialect)?;
     if placed.administrators {
@@ -349,7 +349,7 @@ pub(crate) fn locate(session: &Session, dialect: Dialect) -> Result<AuthorizedKe
     }
     let administrator = match dialect {
         Dialect::Posix => false,
-        Dialect::Windows => keysetup::reads_as_administrator(remote::exec(session, keysetup::WINDOWS_ADMIN_PROBE)),
+        Dialect::Windows | Dialect::PowerShell => keysetup::reads_as_administrator(remote::exec(session, keysetup::WINDOWS_ADMIN_PROBE)),
     };
     Ok(AuthorizedKeysFile::locate(dialect, &home, administrator))
 }
@@ -449,11 +449,11 @@ fn key_sign_in_failed(dialect: Dialect, placed: &AuthorizedKeysFile) -> String {
             reasons.push("  - the home directory or ~/.ssh is group-writable, which sshd refuses (chmod go-w ~ ~/.ssh)".to_string());
             reasons.push("  - sshd's AuthorizedKeysFile points somewhere else than ~/.ssh/authorized_keys".to_string());
         }
-        Dialect::Windows if placed.administrators => {
+        Dialect::Windows | Dialect::PowerShell if placed.administrators => {
             reasons.push("  - the file's ACL lets someone besides the Administrators group and SYSTEM write to it, which Windows sshd refuses".to_string());
             reasons.push("  - the `Match Group administrators` block in %ProgramData%\\ssh\\sshd_config was removed or repointed".to_string());
         }
-        Dialect::Windows => {
+        Dialect::Windows | Dialect::PowerShell => {
             reasons.push("  - this account is in the administrators group after all, in which case only administrators_authorized_keys is read".to_string());
         }
     }

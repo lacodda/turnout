@@ -53,13 +53,13 @@ fn listing_command(dialect: Dialect, dir: &str) -> String {
             );
             format!("sh -c {}", dialect.quote(&script))
         }
-        Dialect::Windows => shell::powershell(&format!(
-            "$d = '{}'\n\
+        Dialect::Windows | Dialect::PowerShell => shell::powershell(&format!(
+            "$d = {}\n\
              if (-not (Test-Path -LiteralPath $d -PathType Container)) {{ 'missing'; exit 0 }}\n\
              'present'\n\
              $base = (Get-Item -LiteralPath $d).FullName.TrimEnd([char]92) + [char]92\n\
              Get-ChildItem -LiteralPath $d -Recurse -File -Force | ForEach-Object {{ '' + $_.Length + ' ./' + $_.FullName.Substring($base.Length).Replace([char]92, [char]47) }}\n",
-            dir.replace('\'', "''")
+            shell::powershell_literal(dir)
         )),
     }
 }
@@ -100,7 +100,7 @@ fn hash_commands(dialect: Dialect, dir: &str, paths: &[&str]) -> Vec<String> {
     let mut size = 0;
     let limit = match dialect {
         Dialect::Posix => POSIX_COMMAND_BYTES,
-        Dialect::Windows => shell::POWERSHELL_SCRIPT_CHARS - 300,
+        Dialect::Windows | Dialect::PowerShell => shell::POWERSHELL_SCRIPT_CHARS - 300,
     };
     let flush = |batch: &mut Vec<String>, commands: &mut Vec<String>| {
         if batch.is_empty() {
@@ -118,11 +118,11 @@ fn hash_commands(dialect: Dialect, dir: &str, paths: &[&str]) -> Vec<String> {
             // .NET's SHA-256 rather than `Get-FileHash`: in Windows
             // PowerShell 5.1 that is a function in a script module, loaded on
             // first use - which a fresh CI runner showed failing quietly.
-            Dialect::Windows => shell::powershell(&format!(
-                "$d = '{}'\n\
+            Dialect::Windows | Dialect::PowerShell => shell::powershell(&format!(
+                "$d = {}\n\
                  $sha = [Security.Cryptography.SHA256]::Create()\n\
                  foreach ($p in @({})) {{ try {{ $s = [IO.File]::OpenRead((Join-Path $d $p)); try {{ ([BitConverter]::ToString($sha.ComputeHash($s)) -replace '-', '').ToLower() + ' ./' + $p }} finally {{ $s.Dispose() }} }} catch {{ }} }}\n",
-                dir.replace('\'', "''"),
+                shell::powershell_literal(dir),
                 batch.join(",")
             )),
         });
@@ -131,7 +131,7 @@ fn hash_commands(dialect: Dialect, dir: &str, paths: &[&str]) -> Vec<String> {
     for path in paths {
         let word = match dialect {
             Dialect::Posix => dialect.quote(&format!("./{path}")),
-            Dialect::Windows => format!("'{}'", path.replace('\'', "''")),
+            Dialect::Windows | Dialect::PowerShell => shell::powershell_literal(path),
         };
         if size + word.len() > limit {
             flush(&mut batch, &mut commands);
@@ -463,28 +463,29 @@ mod tests {
     /// directory compared with a build gives the diff it should.
     #[test]
     fn the_server_side_answers_through_a_real_shell() {
-        let stand = crate::ssh::tests::Stand::spawn_shell();
-        let session = stand.session();
-        let dialect = crate::shell::read_probe(&session.exec(crate::shell::PROBE).unwrap());
-        let (_root, plan) = plan_of(&[("index.html", "<h1>new</h1>"), ("assets/a b.js", "same"), ("assets/c.js", "brand new")]);
-        let server = tempfile::tempdir().unwrap();
-        let site = server.path().join("site");
-        std::fs::create_dir_all(site.join("assets")).unwrap();
-        std::fs::write(site.join("index.html"), "<h1>old</h1>").unwrap();
-        std::fs::write(site.join("assets").join("a b.js"), "same").unwrap();
-        std::fs::write(site.join("stray.txt"), "left over").unwrap();
-        let dir = site.display().to_string();
+        for stand in crate::ssh::tests::Stand::every_shell() {
+            let session = stand.session();
+            let dialect = stand.dialect(&session);
+            let (_root, plan) = plan_of(&[("index.html", "<h1>new</h1>"), ("assets/a b.js", "same"), ("assets/c.js", "brand new")]);
+            let server = tempfile::tempdir().unwrap();
+            let site = server.path().join("site");
+            std::fs::create_dir_all(site.join("assets")).unwrap();
+            std::fs::write(site.join("index.html"), "<h1>old</h1>").unwrap();
+            std::fs::write(site.join("assets").join("a b.js"), "same").unwrap();
+            std::fs::write(site.join("stray.txt"), "left over").unwrap();
+            let dir = site.display().to_string();
 
-        let diff = diff(&session, dialect, &dir, &plan, false, None).unwrap();
-        assert_eq!(diff.compared, Compared::Content, "{diff:?}");
-        assert_eq!(diff.updated, vec!["index.html"], "same size, other content: {diff:?}");
-        assert_eq!(diff.added, vec!["assets/c.js"], "{diff:?}");
-        assert_eq!(diff.unchanged, 1, "{diff:?}");
-        assert_eq!(diff.extra, vec!["stray.txt"], "{diff:?}");
-        assert!(!diff.first);
+            let diff = diff(&session, dialect, &dir, &plan, false, None).unwrap();
+            assert_eq!(diff.compared, Compared::Content, "{diff:?}");
+            assert_eq!(diff.updated, vec!["index.html"], "same size, other content: {diff:?}");
+            assert_eq!(diff.added, vec!["assets/c.js"], "{diff:?}");
+            assert_eq!(diff.unchanged, 1, "{diff:?}");
+            assert_eq!(diff.extra, vec!["stray.txt"], "{diff:?}");
+            assert!(!diff.first);
 
-        let missing = server.path().join("not-yet").display().to_string();
-        let first = super::diff(&session, dialect, &missing, &plan, false, None).unwrap();
-        assert!(first.first && first.added.len() == 3, "{first:?}");
+            let missing = server.path().join("not-yet").display().to_string();
+            let first = super::diff(&session, dialect, &missing, &plan, false, None).unwrap();
+            assert!(first.first && first.added.len() == 3, "{first:?}");
+        }
     }
 }

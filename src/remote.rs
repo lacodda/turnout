@@ -473,21 +473,26 @@ pub fn exec(session: &Session, command: &str) -> Result<String> {
 /// A failed probe is not an error. It means we could not ask, and the honest
 /// fallback is the assumption every release before this one made unconditionally
 /// - POSIX. Deploys on Unix keep working even if the probe itself breaks.
-pub fn dialect(session: &Session, server: &Server) -> Result<Dialect> {
+pub fn dialect(session: &Session, server: &Server) -> Dialect {
     if let Some(known) = server.shell {
-        return Ok(known);
+        session.set_powershell(known == Dialect::PowerShell);
+        return known;
     }
-    let Ok(reply) = exec(session, shell::PROBE) else {
-        return Ok(Dialect::default());
-    };
-    // Not remembered: once the administrator points sshd back at cmd.exe,
-    // the next command asks again and finds it.
-    if shell::is_powershell(&reply) {
-        return Err(shell::powershell_refusal(&server.name));
+    if session.is_powershell() {
+        return Dialect::PowerShell;
     }
-    let learned = shell::read_probe(&reply);
-    remember_dialect(&server.name, learned);
-    Ok(learned)
+    ask_dialect(session, server).unwrap_or_default()
+}
+
+/// Ask the server which shell answers, whatever is remembered about it, and
+/// remember the answer; `None` when it could not be asked.
+pub fn ask_dialect(session: &Session, server: &Server) -> Option<Dialect> {
+    let learned = shell::read_probe(&session.probe_shell().ok()?);
+    session.set_powershell(learned == Dialect::PowerShell);
+    if server.shell != Some(learned) {
+        remember_dialect(&server.name, learned);
+    }
+    Some(learned)
 }
 
 /// Persist a probed dialect, best-effort.
@@ -613,7 +618,7 @@ pub fn backup_command(dialect: Dialect, deploy_path: &str, archive_name: &str) -
         }
         // Each group is self-contained, as `and_then` needs on `cmd.exe`; an
         // `exit /b 1` inside one ends the whole line with the failure.
-        Dialect::Windows => [
+        Dialect::Windows | Dialect::PowerShell => [
             dialect.mkdir_p(&backups),
             dialect.nothing_at(&archive),
             format!("({} || (del /f /q {p} >nul 2>&1 & exit /b 1))", dialect.tar_czf(&partial, dir)),
@@ -883,7 +888,7 @@ fn permission_hint(dialect: Dialect, deploy_path: &str) -> String {
     let parent = parent_dir(&backups);
     let fix = match dialect {
         Dialect::Posix => format!("sudo mkdir -p {backups} && sudo chown $USER {backups}"),
-        Dialect::Windows => format!("mkdir \"{backups}\"   (in an elevated prompt, if {parent} needs it)"),
+        Dialect::Windows | Dialect::PowerShell => format!("mkdir \"{backups}\"   (in an elevated prompt, if {parent} needs it)"),
     };
     format!(
         "cannot write backups to {backups}: permission denied.\n\
@@ -1042,7 +1047,7 @@ mod tests {
         }
         let stand = crate::ssh::tests::Stand::spawn_shell();
         let session = stand.session();
-        let dialect = crate::shell::read_probe(&session.exec(crate::shell::PROBE).unwrap());
+        let dialect = stand.dialect(&session);
         let root = tempfile::tempdir().unwrap();
         let site = root.path().join("site");
         std::fs::create_dir_all(&site).unwrap();
@@ -1118,60 +1123,61 @@ mod tests {
     /// a failed unpack read as success.
     #[test]
     fn the_chains_hold_in_a_real_shell() {
-        let stand = crate::ssh::tests::Stand::spawn_shell();
-        let session = stand.session();
-        let dialect = crate::shell::read_probe(&session.exec(crate::shell::PROBE).unwrap());
-        let root = tempfile::tempdir().unwrap();
-        let site = root.path().join("site");
-        std::fs::create_dir_all(site.join("assets")).unwrap();
-        std::fs::write(site.join("index.html"), "v1").unwrap();
-        std::fs::write(site.join("assets").join("app.js"), "one").unwrap();
-        let dir = site.display().to_string();
+        for stand in crate::ssh::tests::Stand::every_shell() {
+            let session = stand.session();
+            let dialect = stand.dialect(&session);
+            let root = tempfile::tempdir().unwrap();
+            let site = root.path().join("site");
+            std::fs::create_dir_all(site.join("assets")).unwrap();
+            std::fs::write(site.join("index.html"), "v1").unwrap();
+            std::fs::write(site.join("assets").join("app.js"), "one").unwrap();
+            let dir = site.display().to_string();
 
-        assert!(super::dir_exists(&session, dialect, &dir));
-        assert!(!super::dir_exists(&session, dialect, &format!("{dir}-not-there")));
-        std::fs::write(root.path().join("a-file"), "x").unwrap();
-        assert!(
-            !super::dir_exists(&session, dialect, &root.path().join("a-file").display().to_string()),
-            "a file is not a directory"
-        );
+            assert!(super::dir_exists(&session, dialect, &dir));
+            assert!(!super::dir_exists(&session, dialect, &format!("{dir}-not-there")));
+            std::fs::write(root.path().join("a-file"), "x").unwrap();
+            assert!(
+                !super::dir_exists(&session, dialect, &root.path().join("a-file").display().to_string()),
+                "a file is not a directory"
+            );
 
-        let first = super::run_backup(&session, dialect, &dir).unwrap();
-        // No pause: two backups in one second are an ordinary script, and the
-        // second must take a name of its own instead of writing over the first.
-        std::fs::write(site.join("index.html"), "v2").unwrap();
-        std::fs::write(site.join("extra.txt"), "only in v2").unwrap();
-        let second = super::run_backup(&session, dialect, &dir).unwrap();
-        assert_ne!(first, second);
-        let backups = std::path::PathBuf::from(super::backups_dir(&dir));
-        assert!(backups.join(&first).is_file() && backups.join(&second).is_file(), "both backups exist");
-        // The guard: a name already on the server is never written over.
-        let again = super::backup_command(dialect, &dir, &first);
-        assert!(super::exec(&session, &again).is_err(), "an existing archive must stop the backup");
+            let first = super::run_backup(&session, dialect, &dir).unwrap();
+            // No pause: two backups in one second are an ordinary script, and the
+            // second must take a name of its own instead of writing over the first.
+            std::fs::write(site.join("index.html"), "v2").unwrap();
+            std::fs::write(site.join("extra.txt"), "only in v2").unwrap();
+            let second = super::run_backup(&session, dialect, &dir).unwrap();
+            assert_ne!(first, second);
+            let backups = std::path::PathBuf::from(super::backups_dir(&dir));
+            assert!(backups.join(&first).is_file() && backups.join(&second).is_file(), "both backups exist");
+            // The guard: a name already on the server is never written over.
+            let again = super::backup_command(dialect, &dir, &first);
+            assert!(super::exec(&session, &again).is_err(), "an existing archive must stop the backup");
 
-        super::restore_backup(&session, dialect, &dir, &first).unwrap();
-        assert_eq!(std::fs::read_to_string(site.join("index.html")).unwrap(), "v1", "the restore put v1 back");
-        assert!(!site.join("extra.txt").exists(), "and emptied what v1 did not have");
-        assert_eq!(std::fs::read_to_string(site.join("assets").join("app.js")).unwrap(), "one");
-        assert!(
-            super::restore_backup(&session, dialect, &dir, "20000101-000000.tar.gz").is_err(),
-            "no such backup"
-        );
-        assert!(site.join("index.html").exists(), "a missing backup empties nothing");
+            super::restore_backup(&session, dialect, &dir, &first).unwrap();
+            assert_eq!(std::fs::read_to_string(site.join("index.html")).unwrap(), "v1", "the restore put v1 back");
+            assert!(!site.join("extra.txt").exists(), "and emptied what v1 did not have");
+            assert_eq!(std::fs::read_to_string(site.join("assets").join("app.js")).unwrap(), "one");
+            assert!(
+                super::restore_backup(&session, dialect, &dir, "20000101-000000.tar.gz").is_err(),
+                "no such backup"
+            );
+            assert!(site.join("index.html").exists(), "a missing backup empties nothing");
 
-        let broken = site.join(".turnout-upload.tar.gz");
-        std::fs::write(&broken, "not an archive").unwrap();
-        let archive = broken.display().to_string();
-        let unpack = dialect.and_then(&dialect.untar(&archive, &dir), &dialect.remove_file(&archive));
-        assert!(super::exec(&session, &unpack).is_err(), "a failed unpack must fail the chain");
+            let broken = site.join(".turnout-upload.tar.gz");
+            std::fs::write(&broken, "not an archive").unwrap();
+            let archive = broken.display().to_string();
+            let unpack = dialect.and_then(&dialect.untar(&archive, &dir), &dialect.remove_file(&archive));
+            assert!(super::exec(&session, &unpack).is_err(), "a failed unpack must fail the chain");
 
-        super::remove_backup(&session, dialect, &dir, &second).unwrap();
-        assert!(!backups.join(&second).exists());
+            super::remove_backup(&session, dialect, &dir, &second).unwrap();
+            assert!(!backups.join(&second).exists());
 
-        // The deploy directory gone altogether: the restore makes it again.
-        std::fs::remove_dir_all(&site).unwrap();
-        super::restore_backup(&session, dialect, &dir, &first).expect("a restore into a directory that is gone");
-        assert_eq!(std::fs::read_to_string(site.join("index.html")).unwrap(), "v1");
+            // The deploy directory gone altogether: the restore makes it again.
+            std::fs::remove_dir_all(&site).unwrap();
+            super::restore_backup(&session, dialect, &dir, &first).expect("a restore into a directory that is gone");
+            assert_eq!(std::fs::read_to_string(site.join("index.html")).unwrap(), "v1");
+        }
     }
 
     /// One entry the clearing cannot remove must not cost the restore. Up to
@@ -1188,45 +1194,46 @@ mod tests {
             // root deletes through any permission, so nothing can be stuck.
             return;
         }
-        let stand = crate::ssh::tests::Stand::spawn_shell();
-        let session = stand.session();
-        let dialect = crate::shell::read_probe(&session.exec(crate::shell::PROBE).unwrap());
-        let root = tempfile::tempdir().unwrap();
-        let site = root.path().join("site");
-        std::fs::create_dir_all(&site).unwrap();
-        std::fs::write(site.join("index.html"), "v1").unwrap();
-        let dir = site.display().to_string();
-        let backup = super::run_backup(&session, dialect, &dir).unwrap();
+        for stand in crate::ssh::tests::Stand::every_shell() {
+            let session = stand.session();
+            let dialect = stand.dialect(&session);
+            let root = tempfile::tempdir().unwrap();
+            let site = root.path().join("site");
+            std::fs::create_dir_all(&site).unwrap();
+            std::fs::write(site.join("index.html"), "v1").unwrap();
+            let dir = site.display().to_string();
+            let backup = super::run_backup(&session, dialect, &dir).unwrap();
 
-        std::fs::write(site.join("index.html"), "v2").unwrap();
-        let stuck = site.join("stuck");
-        std::fs::create_dir_all(&stuck).unwrap();
-        std::fs::write(stuck.join("held.txt"), "x").unwrap();
-        #[cfg(windows)]
-        let held = {
-            use std::os::windows::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new().read(true).share_mode(0).open(stuck.join("held.txt")).unwrap()
-        };
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
+            std::fs::write(site.join("index.html"), "v2").unwrap();
+            let stuck = site.join("stuck");
+            std::fs::create_dir_all(&stuck).unwrap();
+            std::fs::write(stuck.join("held.txt"), "x").unwrap();
+            #[cfg(windows)]
+            let held = {
+                use std::os::windows::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new().read(true).share_mode(0).open(stuck.join("held.txt")).unwrap()
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
+            }
+
+            let left = super::restore_backup(&session, dialect, &dir, &backup);
+
+            #[cfg(windows)]
+            drop(held);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let left = left.expect("the restore goes on past what it could not remove");
+            assert_eq!(std::fs::read_to_string(site.join("index.html")).unwrap(), "v1", "the backup was unpacked");
+            assert_eq!(left, ["stuck"], "and what stayed is named");
+            let note = super::not_removed_note(&dir, &left, "the backup's");
+            assert!(note.contains("1 entry") && note.contains("stuck"), "{note}");
         }
-
-        let left = super::restore_backup(&session, dialect, &dir, &backup);
-
-        #[cfg(windows)]
-        drop(held);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let left = left.expect("the restore goes on past what it could not remove");
-        assert_eq!(std::fs::read_to_string(site.join("index.html")).unwrap(), "v1", "the backup was unpacked");
-        assert_eq!(left, ["stuck"], "and what stayed is named");
-        let note = super::not_removed_note(&dir, &left, "the backup's");
-        assert!(note.contains("1 entry") && note.contains("stuck"), "{note}");
     }
 
     #[test]

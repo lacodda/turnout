@@ -1,6 +1,6 @@
 ---
 title: Windows servers
-description: How turnout talks to a server that answers SSH with cmd.exe - shell detection, paths, archives and the limits of cmd quoting.
+description: How turnout talks to a server that answers SSH with cmd.exe or PowerShell - shell detection, paths, archives and the limits of cmd quoting.
 sidebar:
   order: 3
 ---
@@ -28,7 +28,7 @@ On the first command that needs a shell, turnout asks:
 echo %COMSPEC% $PSHOME
 ```
 
-This is the one question every shell sshd may hand it to answers without choking. `cmd.exe` expands `%COMSPEC%` into the path to itself and leaves `$PSHOME` as text; a POSIX shell has no `%` expansion, echoes `%COMSPEC%` back unchanged and prints nothing for `$PSHOME`. The reply decides the dialect, and every command turnout sends afterwards is phrased in it.
+This is the one question every shell sshd may hand it to answers without choking. `cmd.exe` expands `%COMSPEC%` into the path to itself and leaves `$PSHOME` as text; a POSIX shell has no `%` expansion, echoes `%COMSPEC%` back unchanged and prints nothing for `$PSHOME`; PowerShell leaves `%COMSPEC%` alone too, and turns `$PSHOME` into the directory it is installed in. The reply decides the dialect, and every command turnout sends afterwards is phrased in it.
 
 The answer is stored on the server entry, so it costs one round trip once rather than one per command:
 
@@ -39,7 +39,7 @@ The answer is stored on the server entry, so it costs one round trip once rather
 }
 ```
 
-`turnout server show` names it on its **Shell** line. sshd's shell does not change on its own, so the answer stays valid until the server is pointed somewhere else: a new `--url` or `--host` forgets it, and the next command asks again. If the shell does change on the same machine - someone repoints `DefaultShell` - give the server the address it already has (`turnout server edit prod --host HOST`), and turnout asks again.
+`"posix"` and `"windows"` are the two words there; a server that answers with PowerShell has `"powershell": true` instead, which releases before v1.10 pass over. `turnout server show` names the shell on its **Shell** line. sshd's shell does not change on its own, so the answer stays valid until the server is pointed somewhere else: a new `--url` or `--host` forgets it, and the next command asks again. If the shell does change on the same machine - someone repoints `DefaultShell` - run [`turnout doctor --server prod`](/turnout/reference/doctor/), which always asks, or give the server the address it already has (`turnout server edit prod --host HOST`).
 
 <!-- historical versions -->
 When the probe itself fails, turnout assumes POSIX. That is what every release before v0.7.0 assumed unconditionally, so a broken probe degrades to the old behavior instead of to a new failure.
@@ -47,16 +47,22 @@ When the probe itself fails, turnout assumes POSIX. That is what every release b
 
 ## PowerShell as the SSH shell
 
-An administrator can point sshd's `DefaultShell` at PowerShell. turnout does not speak PowerShell to a server - its quoting and its `mkdir`, `del` and `tar` would do something other than what they say - so it recognizes it and stops before the first command. PowerShell leaves `%COMSPEC%` alone, which is how a POSIX shell answers too, but it fills in `$PSHOME` with its own install directory:
+An administrator can point sshd's `DefaultShell` at PowerShell - Windows PowerShell or PowerShell 7. Every command works there as on any other Windows server, and two languages meet:
 
-```text
-error: 'prod' answers SSH with PowerShell, and turnout speaks cmd.exe and sh to a server, not PowerShell.
-Point sshd's DefaultShell back at cmd.exe - on the server, in an elevated PowerShell:
-  Remove-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell
-New SSH sessions get cmd.exe; interactive `turnout ssh` sessions can still start powershell from there.
+- **turnout's own commands stay `cmd.exe`'s.** PowerShell is handed each of them to pass on and nothing more: what they print and how they end comes back untouched, and whatever the account's profile prints is left out.
+- **What you write for the server is PowerShell's**: a [path's restart](/turnout/reference/path/), a [health command](/turnout/reference/target/), what [`turnout exec`](/turnout/reference/exec/) is given. It runs in the shell that answers, with the account's profile, in the deploy directory, and ends with the exit code of the program it ended on - not with the 1 PowerShell makes of any failure.
+
+```bash
+turnout path edit winroot --restart "Restart-Service myapp"
+turnout target edit myapp-prod --health-command "if ((Get-Service myapp).Status -ne 'Running') { exit 1 }"
+turnout exec prod -- "Get-Service myapp | Format-List"
 ```
 
-The refusal is not remembered: once `DefaultShell` is gone, the next command asks again and gets `cmd.exe`. [`turnout doctor --server`](/turnout/reference/doctor/) reports the same thing as a failed sign-in check, with the same fix.
+A restart written for `cmd.exe` may not mean the same: Windows PowerShell has no `&&`, `%VAR%` is only text, and `echo done>done.txt` prints `done>done.txt`. [`turnout doctor --server`](/turnout/reference/doctor/) has PowerShell read the restart and says what it does not understand, before a deploy sends it.
+
+<!-- historical versions -->
+Up to v1.9 turnout refused such a server.
+<!-- /historical versions -->
 
 ## Deploy paths
 
@@ -99,7 +105,7 @@ A deploy's restart runs [apart from the SSH connection](/turnout/reference/deplo
 
 OpenSSH for Windows puts everything a session runs into a job object and ends all of it when the session goes. It lets a process leave the job when it is started so, and that is how turnout starts the restart: as the same account, with the same environment, in the same shell, but outside the session. Its output and exit code go to files under `%USERPROFILE%\.turnout\runs`, which a finished run takes away. The account needs no special rights for it.
 
-Starting a process that way takes Windows PowerShell, which every Windows has except Nano Server. A server where it is missing, or is not allowed to run a script, runs the restart inside the session, as every one did up to v1.9: the line beside the spinner says so, and the connection has to hold until the restart ends. So does a restart command of more than about eight hundred characters - keep one that long in a script on the server.
+Starting a process that way takes Windows PowerShell, which every Windows has except Nano Server. A server where it is missing, or is not allowed to run a script, runs the restart inside the session, as every one did up to v1.9: the line beside the spinner says so, and the connection has to hold until the restart ends. So does a restart command of more than about eight hundred characters, or five hundred where PowerShell answers - keep one that long in a script on the server.
 
 ## What cmd.exe cannot express
 
@@ -114,7 +120,7 @@ POSIX servers have no such limit - single-quote escaping can express any byte - 
 
 ## What is not different
 
-Everything that travels over SFTP rather than through a shell has always worked on Windows, and is untouched: the file-by-file upload, creating directories for the artifact tree, and the upload progress. The restart command is passed through verbatim, so write it in the server's own shell - `net stop myapp && net start myapp` rather than `systemctl restart myapp`.
+Everything that travels over SFTP rather than through a shell has always worked on Windows, and is untouched: the file-by-file upload, creating directories for the artifact tree, and the upload progress. The restart command is passed through verbatim, so write it in the server's own shell - `net stop myapp && net start myapp` rather than `systemctl restart myapp`, or `Restart-Service myapp` where PowerShell answers.
 
 It also runs **in the deploy directory**, like on a POSIX server - but getting there takes an extra step on Windows, because `cmd.exe`'s plain `cd` will not cross drives. turnout uses `cd /d` instead, so a path on `D:` is reached correctly even when the SSH session starts on `C:`.
 
@@ -122,11 +128,11 @@ Authentication is unchanged as well: the credential's key file, or the password 
 
 ## How this is proven
 
-Every push to turnout and every release tag runs it against a real Windows server: OpenSSH Server on a GitHub Actions Windows runner, answering with `cmd.exe` as it does out of the box. A version is not released or published unless the run passes.
+Every push to turnout and every release tag runs it against a real Windows server: OpenSSH Server on a GitHub Actions Windows runner, answering with `cmd.exe` as it does out of the box, and then once more with Windows PowerShell and once more with PowerShell 7. A version is not released or published unless the run passes.
 
-The run lives a stand's whole life through, and reads every result straight off the server's disk:
+Each time it lives a stand's whole life through, and reads every result straight off the server's disk:
 
-- `doctor --server` finds nothing in the way, `exec` gets `cmd.exe` and passes its exit code through;
+- `doctor --server` finds nothing in the way, `exec` gets the shell that answers and passes its exit code through;
 - a restart cut off half-way, once by the network and once by the machine that started it, running to its end for an administrator and for an ordinary account;
 - a deploy as one archive into a directory whose path has a space, with the restart run in that directory; `--diff`, hashing the server's files there; a deploy file by file, with `--backup`;
 - `backup`, `restore --list`, a restore of a stand broken by hand, `backup prune`;

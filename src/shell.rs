@@ -25,10 +25,12 @@ use std::fmt;
 
 /// How to talk to a server, decided once and then reused.
 ///
-/// The Windows arm is deliberately *not* "PowerShell": OpenSSH on Windows
-/// answers with `cmd.exe` unless the administrator changed `DefaultShell`, and
-/// assuming the friendlier shell is how you end up with commands that work on
-/// the maintainer's machine and nowhere else.
+/// OpenSSH on Windows answers with `cmd.exe` unless the administrator changed
+/// `DefaultShell`, and that is the Windows arm. On a server that was given
+/// PowerShell instead, turnout's own commands stay the `cmd.exe` ones - proven,
+/// and the same on every Windows server - and are handed to PowerShell to pass
+/// on ([`through_powershell`]); only what a person wrote for that server, a
+/// restart or a health command, runs in PowerShell itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Dialect {
@@ -38,6 +40,9 @@ pub enum Dialect {
     Posix,
     /// `cmd.exe` on Windows.
     Windows,
+    /// PowerShell on Windows - Windows PowerShell or PowerShell 7, whichever
+    /// `DefaultShell` names.
+    PowerShell,
 }
 
 impl fmt::Display for Dialect {
@@ -45,6 +50,7 @@ impl fmt::Display for Dialect {
         f.write_str(match self {
             Dialect::Posix => "posix",
             Dialect::Windows => "windows",
+            Dialect::PowerShell => "powershell",
         })
     }
 }
@@ -74,38 +80,22 @@ pub const PROBE: &str = "echo %COMSPEC% $PSHOME";
 
 /// Read the dialect out of a [`PROBE`] reply.
 ///
-/// A POSIX shell echoes the literal `%COMSPEC%` back, because `%` means nothing
-/// to it. `cmd.exe` substitutes the path to itself. Anything unrecognizable is
-/// treated as POSIX: that is what every server was assumed to be before this
-/// existed, so an odd reply degrades to the old behavior rather than to a new
-/// failure.
+/// `cmd.exe` substitutes the path to itself. A POSIX shell echoes the literal
+/// `%COMSPEC%` back, because `%` means nothing to it - and so does PowerShell,
+/// which turns `$PSHOME` into a directory that names it, though:
+/// `...\WindowsPowerShell\v1.0`, `...\PowerShell\7`, or the Store's
+/// `Microsoft.PowerShell_7...`. Anything unrecognizable is treated as POSIX:
+/// that is what every server was assumed to be before this existed, so an odd
+/// reply degrades to the old behavior rather than to a new failure.
 pub fn read_probe(reply: &str) -> Dialect {
     let reply = reply.trim().to_ascii_lowercase();
-    if reply.contains("cmd.exe") { Dialect::Windows } else { Dialect::Posix }
-}
-
-/// Whether a [`PROBE`] reply came from PowerShell: `%COMSPEC%` left alone,
-/// and `$PSHOME` turned into a directory that names PowerShell -
-/// `...\WindowsPowerShell\v1.0`, `...\PowerShell\7`, or the Store's
-/// `Microsoft.PowerShell_7...`.
-pub fn is_powershell(reply: &str) -> bool {
-    let reply = reply.to_ascii_lowercase();
-    !reply.contains("cmd.exe") && reply.contains("powershell")
-}
-
-/// The refusal for a server whose sshd answers with PowerShell.
-///
-/// turnout phrases every remote command for `cmd.exe` or `sh`; sent to
-/// PowerShell, `mkdir -p`, `del /f /q` and the quoting of either would do
-/// something other than what they say. Refusing with the fix is better than
-/// a deploy that half works.
-pub fn powershell_refusal(server: &str) -> anyhow::Error {
-    anyhow::anyhow!(
-        "'{server}' answers SSH with PowerShell, and turnout speaks cmd.exe and sh to a server, not PowerShell.\n\
-         Point sshd's DefaultShell back at cmd.exe - on the server, in an elevated PowerShell:\n  \
-         Remove-ItemProperty -Path HKLM:\\SOFTWARE\\OpenSSH -Name DefaultShell\n\
-         New SSH sessions get cmd.exe; interactive `turnout ssh` sessions can still start powershell from there."
-    )
+    if reply.contains("cmd.exe") {
+        Dialect::Windows
+    } else if reply.contains("powershell") {
+        Dialect::PowerShell
+    } else {
+        Dialect::Posix
+    }
 }
 
 impl Dialect {
@@ -119,7 +109,7 @@ impl Dialect {
     pub fn quote(&self, value: &str) -> String {
         match self {
             Dialect::Posix => format!("'{}'", value.replace('\'', "'\\''")),
-            Dialect::Windows => format!("\"{value}\""),
+            Dialect::Windows | Dialect::PowerShell => format!("\"{value}\""),
         }
     }
 
@@ -132,9 +122,11 @@ impl Dialect {
     pub fn reject_unquotable(&self, value: &str) -> Result<(), String> {
         match self {
             Dialect::Posix => Ok(()),
-            Dialect::Windows if value.contains('"') => Err(format!("'{value}' contains a double quote, which cmd.exe cannot quote")),
-            Dialect::Windows if value.contains('%') => Err(format!("'{value}' contains a percent sign, which cmd.exe would expand as a variable")),
-            Dialect::Windows => Ok(()),
+            Dialect::Windows | Dialect::PowerShell if value.contains('"') => Err(format!("'{value}' contains a double quote, which cmd.exe cannot quote")),
+            Dialect::Windows | Dialect::PowerShell if value.contains('%') => {
+                Err(format!("'{value}' contains a percent sign, which cmd.exe would expand as a variable"))
+            }
+            Dialect::Windows | Dialect::PowerShell => Ok(()),
         }
     }
 
@@ -148,7 +140,7 @@ impl Dialect {
         let quoted = self.quote(dir);
         match self {
             Dialect::Posix => format!("mkdir -p {quoted}"),
-            Dialect::Windows => format!("(if not exist {quoted} mkdir {quoted})"),
+            Dialect::Windows | Dialect::PowerShell => format!("(if not exist {quoted} mkdir {quoted})"),
         }
     }
 
@@ -180,7 +172,7 @@ impl Dialect {
             ),
             // `dir /b /a` lists hidden entries too; on an empty directory it
             // says "File Not Found" on stderr, which is the empty answer.
-            Dialect::Windows => {
+            Dialect::Windows | Dialect::PowerShell => {
                 format!("(del /f /q /s {quoted}\\* >nul 2>&1 & for /d %i in ({quoted}\\*) do @rd /s /q \"%i\" >nul 2>&1 & dir /b /a {quoted} 2>nul & (call ))")
             }
         }
@@ -191,7 +183,7 @@ impl Dialect {
         let quoted = self.quote(path);
         match self {
             Dialect::Posix => format!("rm -f {quoted}"),
-            Dialect::Windows => format!("(del /f /q {quoted} >nul 2>&1 & (call ))"),
+            Dialect::Windows | Dialect::PowerShell => format!("(del /f /q {quoted} >nul 2>&1 & (call ))"),
         }
     }
 
@@ -206,7 +198,7 @@ impl Dialect {
                 let quoted: Vec<String> = paths.iter().map(|path| self.quote(path)).collect();
                 format!("rm -f -- {}", quoted.join(" "))
             }
-            Dialect::Windows => {
+            Dialect::Windows | Dialect::PowerShell => {
                 let quoted: Vec<String> = paths.iter().map(|path| self.quote(&path.replace('/', "\\"))).collect();
                 format!("(del /f /q {} >nul 2>&1 & (call ))", quoted.join(" "))
             }
@@ -223,7 +215,7 @@ impl Dialect {
                 let script = "for p in \"$@\"; do rm -f -- \"$p\" 2>/dev/null; if [ -e \"$p\" ]; then echo \"$p\"; fi; done; exit 0";
                 format!("sh -c {} turnout-rm {}", self.quote(script), quoted.join(" "))
             }
-            Dialect::Windows => {
+            Dialect::Windows | Dialect::PowerShell => {
                 let removals: Vec<String> = paths
                     .iter()
                     .map(|path| {
@@ -250,7 +242,7 @@ impl Dialect {
                 let script = "for d in \"$@\"; do rmdir -- \"$d\" 2>/dev/null; done; exit 0";
                 format!("sh -c {} turnout-rmdir {}", self.quote(script), quoted.join(" "))
             }
-            Dialect::Windows => {
+            Dialect::Windows | Dialect::PowerShell => {
                 let removals: Vec<String> = dirs.iter().map(|dir| format!("rd {} >nul 2>&1", self.quote(&dir.replace('/', "\\")))).collect();
                 format!("({} & (call ))", removals.join(" & "))
             }
@@ -283,7 +275,7 @@ impl Dialect {
         match self {
             Dialect::Posix => format!("ls -1 {quoted} 2>/dev/null || true"),
             // `/b` is bare format - names only, no header or byte totals.
-            Dialect::Windows => format!("(dir /b {quoted} 2>nul & (call ))"),
+            Dialect::Windows | Dialect::PowerShell => format!("(dir /b {quoted} 2>nul & (call ))"),
         }
     }
 
@@ -292,7 +284,7 @@ impl Dialect {
         let quoted = self.quote(path);
         match self {
             Dialect::Posix => format!("test -f {quoted}"),
-            Dialect::Windows => format!("(if not exist {quoted} exit /b 1)"),
+            Dialect::Windows | Dialect::PowerShell => format!("(if not exist {quoted} exit /b 1)"),
         }
     }
 
@@ -302,7 +294,7 @@ impl Dialect {
         let quoted = self.quote(path);
         match self {
             Dialect::Posix => format!("test ! -e {quoted}"),
-            Dialect::Windows => format!("(if exist {quoted} exit /b 1)"),
+            Dialect::Windows | Dialect::PowerShell => format!("(if exist {quoted} exit /b 1)"),
         }
     }
 
@@ -313,7 +305,7 @@ impl Dialect {
     pub fn dir_exists(&self, dir: &str) -> String {
         match self {
             Dialect::Posix => format!("test -d {}", self.quote(dir)),
-            Dialect::Windows => format!("(if not exist \"{}\\\" exit /b 1)", dir.trim_end_matches(['\\', '/'])),
+            Dialect::Windows | Dialect::PowerShell => format!("(if not exist \"{}\\\" exit /b 1)", dir.trim_end_matches(['\\', '/'])),
         }
     }
 
@@ -345,6 +337,7 @@ impl Dialect {
         match self {
             Dialect::Posix => format!("export {name}={} && {command}", self.quote(value)),
             Dialect::Windows => format!("set \"{name}={value}\" && {command}"),
+            Dialect::PowerShell => format!("$env:{name} = {}; {command}", powershell_literal(value)),
         }
     }
 
@@ -358,11 +351,23 @@ impl Dialect {
     /// `cd` on Windows does not change drive unless told to: `cd C:\\site` from
     /// `D:` prints the path and stays put, so a compose file on another drive
     /// would never be found. `/d` is what makes it move.
+    ///
+    /// On a server that answers with PowerShell the command is PowerShell's,
+    /// and goes to the shell that carried this one there.
     pub fn run_in(&self, dir: &str, command: &str) -> String {
-        let quoted = self.quote(dir);
         match self {
-            Dialect::Posix => format!("cd {quoted} && {command}"),
-            Dialect::Windows => format!("cd /d {quoted} && {command}"),
+            Dialect::Posix => format!("cd {} && {command}", self.quote(dir)),
+            Dialect::Windows => format!("cd /d {} && {command}", self.quote(dir)),
+            Dialect::PowerShell => format!("\"%{SERVER_SHELL}%\" -c \"{}\"", powershell_inline(&powershell_in(dir, command))),
+        }
+    }
+
+    /// [`Dialect::run_in`] for a command sent to the login shell itself
+    /// ([`crate::ssh::Session::run`]), with no `cmd.exe` in between.
+    pub fn typed_in(&self, dir: &str, command: &str) -> String {
+        match self {
+            Dialect::PowerShell => powershell_inline(&powershell_in(dir, command)),
+            Dialect::Posix | Dialect::Windows => self.run_in(dir, command),
         }
     }
 
@@ -376,7 +381,7 @@ impl Dialect {
                 let file = self.quote(path);
                 Some(format!("sh -c {}", self.quote(&format!("[ -e {file} ] || (umask 077 && : > {file})"))))
             }
-            Dialect::Windows => None,
+            Dialect::Windows | Dialect::PowerShell => None,
         }
     }
 
@@ -393,7 +398,7 @@ impl Dialect {
         let (from, to) = (self.quote(from), self.quote(to));
         match self {
             Dialect::Posix => format!("chmod 600 {from} && mv -f {from} {to}"),
-            Dialect::Windows => format!("(copy /y {from} {to} >nul) && (del /f /q {from} >nul 2>&1 & (call ))"),
+            Dialect::Windows | Dialect::PowerShell => format!("(copy /y {from} {to} >nul) && (del /f /q {from} >nul 2>&1 & (call ))"),
         }
     }
 
@@ -407,7 +412,7 @@ impl Dialect {
         let quoted = self.quote(path);
         match self {
             Dialect::Posix => format!("cat {quoted} 2>/dev/null || true"),
-            Dialect::Windows => format!("(type {quoted} 2>nul & (call ))"),
+            Dialect::Windows | Dialect::PowerShell => format!("(type {quoted} 2>nul & (call ))"),
         }
     }
 
@@ -433,7 +438,7 @@ impl Dialect {
             }
             // `Stop`, so that a refusal to write lands in the `catch` and
             // fails the command rather than passing in silence.
-            Dialect::Windows => powershell(&format!(
+            Dialect::Windows | Dialect::PowerShell => powershell(&format!(
                 "$ErrorActionPreference = 'Stop'\n\
                  $f = {}\n\
                  $line = {}\n\
@@ -457,7 +462,7 @@ impl Dialect {
     pub fn home_dir(&self) -> &'static str {
         match self {
             Dialect::Posix => "echo $HOME",
-            Dialect::Windows => "echo %USERPROFILE%",
+            Dialect::Windows | Dialect::PowerShell => "echo %USERPROFILE%",
         }
     }
 
@@ -482,7 +487,7 @@ impl Dialect {
             // knows no `/user`. SYSTEM's name is translated on a localized
             // Windows. `icacls` reports its own failures, and its exit code
             // is the loop's.
-            Dialect::Windows => format!(
+            Dialect::Windows | Dialect::PowerShell => format!(
                 "for /f \"tokens=2 delims=,\" %s in ('%SystemRoot%\\System32\\whoami.exe /user /fo csv /nh') do @{}",
                 windows_grant_only(&self.quote(file), "*%~s:F")
             ),
@@ -504,7 +509,7 @@ impl Dialect {
     pub fn restrict_to_administrators(&self, file: &str) -> String {
         match self {
             Dialect::Posix => format!("chmod 600 {}", self.quote(file)),
-            Dialect::Windows => windows_grant_only(&self.quote(file), &format!("*{ADMINISTRATORS_SID}:F")),
+            Dialect::Windows | Dialect::PowerShell => windows_grant_only(&self.quote(file), &format!("*{ADMINISTRATORS_SID}:F")),
         }
     }
 }
@@ -538,6 +543,71 @@ const SYSTEM_SID: &str = "S-1-5-18";
 pub fn powershell(script: &str) -> String {
     let whole = format!("{POWERSHELL_PREAMBLE}{script}\nexit 0\n");
     format!("powershell -NoProfile -NonInteractive -EncodedCommand {}", encoded(&whole))
+}
+
+/// A script as one line for a PowerShell that is already there to read it.
+///
+/// Nothing in the line is a double quote, a dollar or a percent sign: older
+/// releases of sshd on Windows hand a command to PowerShell without escaping
+/// its quotes, and `cmd.exe` stands in between on some of the ways here.
+fn powershell_inline(script: &str) -> String {
+    format!(
+        "iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))",
+        base64(script.as_bytes())
+    )
+}
+
+/// A command a person wrote for a PowerShell server, as a script that runs it
+/// in `dir` and ends with its exit code.
+///
+/// PowerShell would end with 1 whatever a program's code was; the last lines
+/// pass the code on. They stand on lines of their own, so a comment at the end
+/// of the command does not swallow them.
+pub fn powershell_in(dir: &str, command: &str) -> String {
+    format!(
+        "Set-Location -LiteralPath {} -ErrorAction Stop\n{command}\nif (-not $?) {{ if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; exit 1 }}",
+        powershell_literal(dir)
+    )
+}
+
+/// The variable that names the server's own shell to a command carried there
+/// by [`through_powershell`]: its path, whatever version it is.
+pub const SERVER_SHELL: &str = "TURNOUT_SHELL";
+
+/// What a carried command's output begins with. The account's profile runs
+/// before it, and may have had something to say.
+const CARRIED: &[u8] = b"\x01turnout\x01";
+
+/// A `cmd.exe` command as a line for an sshd that answers with PowerShell.
+///
+/// PowerShell starts the `cmd.exe` through .NET, which hands it the line as it
+/// is: an argument PowerShell passes on itself loses its double quotes. The
+/// output goes past PowerShell, byte for byte, and the exit code comes back.
+/// `PSModulePath` is put back to the machine's: a Windows PowerShell further
+/// down would look for its own modules among those of PowerShell 7.
+pub fn through_powershell(command: &str) -> String {
+    let mark: Vec<String> = CARRIED.iter().map(u8::to_string).collect();
+    powershell_inline(&format!(
+        "$o = [Console]::OpenStandardOutput(); $o.Write([byte[]]({}), 0, {}); $o.Flush()\n\
+         $env:{SERVER_SHELL} = (Get-Process -Id $PID).Path\n\
+         $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')\n\
+         $p = New-Object Diagnostics.ProcessStartInfo $env:ComSpec, {}\n\
+         $p.UseShellExecute = $false\n\
+         $c = [Diagnostics.Process]::Start($p)\n\
+         $c.WaitForExit()\n\
+         exit $c.ExitCode",
+        mark.join(", "),
+        mark.len(),
+        powershell_literal(&format!("/d /s /c \"{command}\"")),
+    ))
+}
+
+/// What a carried command printed, without what the profile did before it.
+pub fn after_profile(mut output: Vec<u8>) -> Vec<u8> {
+    if let Some(at) = output.windows(CARRIED.len()).position(|bytes| bytes == CARRIED) {
+        output.drain(..at + CARRIED.len());
+    }
+    output
 }
 
 /// A value as a PowerShell single-quoted string, taken literally.
@@ -596,7 +666,7 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Dialect, PROBE, base64, encoded, is_powershell, powershell_refusal, read_probe};
+    use super::{Dialect, PROBE, base64, encoded, read_probe};
 
     #[test]
     fn base64_matches_the_standard_vectors() {
@@ -676,31 +746,32 @@ mod tests {
     /// the command.
     #[test]
     fn a_key_line_lands_on_its_own_line_in_a_real_shell() {
-        let stand = crate::ssh::tests::Stand::spawn_shell();
-        let session = stand.session();
-        let dialect = read_probe(&session.exec(PROBE).unwrap());
-        let dir = tempfile::tempdir().unwrap();
-        let lines = |file: &std::path::Path| -> Vec<String> { std::fs::read_to_string(file).unwrap().lines().map(str::to_string).collect() };
-        let line = "ssh-ed25519 AAAAB3Nz me & you | <laptop> 100%done \"home\" it's ^caret\\ (paren) !bang";
+        for stand in crate::ssh::tests::Stand::every_shell() {
+            let session = stand.session();
+            let dialect = stand.dialect(&session);
+            let dir = tempfile::tempdir().unwrap();
+            let lines = |file: &std::path::Path| -> Vec<String> { std::fs::read_to_string(file).unwrap().lines().map(str::to_string).collect() };
+            let line = "ssh-ed25519 AAAAB3Nz me & you | <laptop> 100%done \"home\" it's ^caret\\ (paren) !bang";
 
-        let notepad = dir.path().join("administrators_authorized_keys");
-        std::fs::write(&notepad, "ssh-ed25519 AAAAfirst first@key").unwrap();
-        session.exec(&dialect.append_line(&notepad.display().to_string(), line)).unwrap();
-        assert_eq!(lines(&notepad), ["ssh-ed25519 AAAAfirst first@key", line]);
-        assert!(std::fs::read_to_string(&notepad).unwrap().ends_with('\n'), "the file ends on a newline");
+            let notepad = dir.path().join("administrators_authorized_keys");
+            std::fs::write(&notepad, "ssh-ed25519 AAAAfirst first@key").unwrap();
+            session.exec(&dialect.append_line(&notepad.display().to_string(), line)).unwrap();
+            assert_eq!(lines(&notepad), ["ssh-ed25519 AAAAfirst first@key", line]);
+            assert!(std::fs::read_to_string(&notepad).unwrap().ends_with('\n'), "the file ends on a newline");
 
-        // A file that does end in one gets no blank line; none at all is made.
-        session
-            .exec(&dialect.append_line(&notepad.display().to_string(), "ssh-ed25519 AAAAthird"))
-            .unwrap();
-        assert_eq!(lines(&notepad), ["ssh-ed25519 AAAAfirst first@key", line, "ssh-ed25519 AAAAthird"]);
-        let fresh = dir.path().join("authorized_keys");
-        session.exec(&dialect.append_line(&fresh.display().to_string(), line)).unwrap();
-        assert_eq!(lines(&fresh), [line]);
+            // A file that does end in one gets no blank line; none at all is made.
+            session
+                .exec(&dialect.append_line(&notepad.display().to_string(), "ssh-ed25519 AAAAthird"))
+                .unwrap();
+            assert_eq!(lines(&notepad), ["ssh-ed25519 AAAAfirst first@key", line, "ssh-ed25519 AAAAthird"]);
+            let fresh = dir.path().join("authorized_keys");
+            session.exec(&dialect.append_line(&fresh.display().to_string(), line)).unwrap();
+            assert_eq!(lines(&fresh), [line]);
 
-        // A file that cannot be written fails the command.
-        let nowhere = dir.path().join("missing").join("authorized_keys");
-        assert!(session.exec(&dialect.append_line(&nowhere.display().to_string(), line)).is_err());
+            // A file that cannot be written fails the command.
+            let nowhere = dir.path().join("missing").join("authorized_keys");
+            assert!(session.exec(&dialect.append_line(&nowhere.display().to_string(), line)).is_err());
+        }
     }
 
     /// The home directory is asked for, not guessed: it can be /home/deploy, /root
@@ -806,25 +877,19 @@ mod tests {
     fn reads_the_replies_the_shells_actually_give() {
         assert_eq!(read_probe("C:\\Windows\\system32\\cmd.exe $PSHOME"), Dialect::Windows);
         assert_eq!(read_probe("%COMSPEC%"), Dialect::Posix);
-        assert!(!is_powershell("C:\\Windows\\system32\\cmd.exe $PSHOME"));
-        assert!(!is_powershell("%COMSPEC%"));
     }
 
     /// The replies Windows PowerShell and PowerShell 7 give, as captured from
     /// each: `%COMSPEC%` as text, then the install directory.
     #[test]
     fn recognizes_powershell_by_its_home() {
-        assert!(is_powershell("%COMSPEC%\r\nC:\\Windows\\System32\\WindowsPowerShell\\v1.0\r\n"));
-        assert!(is_powershell("%COMSPEC%\nC:\\Program Files\\PowerShell\\7\n"));
-        assert!(is_powershell(
-            "%COMSPEC%\nC:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.6.9.0_x64__8wekyb3d8bbwe\n"
-        ));
-        let refusal = powershell_refusal("prod").to_string();
-        assert!(refusal.contains("'prod' answers SSH with PowerShell"), "{refusal}");
-        assert!(
-            refusal.contains("Remove-ItemProperty -Path HKLM:\\SOFTWARE\\OpenSSH -Name DefaultShell"),
-            "{refusal}"
-        );
+        for reply in [
+            "%COMSPEC%\r\nC:\\Windows\\System32\\WindowsPowerShell\\v1.0\r\n",
+            "%COMSPEC%\nC:\\Program Files\\PowerShell\\7\n",
+            "%COMSPEC%\nC:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.6.9.0_x64__8wekyb3d8bbwe\n",
+        ] {
+            assert_eq!(read_probe(reply), Dialect::PowerShell, "{reply}");
+        }
     }
 
     /// Case varies with how the variable was set; the reply is a path, and

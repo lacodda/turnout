@@ -263,7 +263,7 @@ fn admit(server: &Server, credential: &Credential, public: &str) -> Result<Stand
 
 fn sign_in_and_authorize(server: &Server, credential: &Credential, public: &str, step: &Step) -> Result<Stand> {
     let session = remote::connect(server, credential)?;
-    let dialect = remote::dialect(&session, server)?;
+    let dialect = remote::dialect(&session, server);
     let placed = locate(&session, dialect)?;
     step.update(format!("Authorizing the new key in {}", placed.file));
     authorize(&session, dialect, &placed, public)?;

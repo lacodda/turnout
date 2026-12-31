@@ -53,3 +53,4 @@ Technical decisions that shape turnout, in the order they were made. Format: Con
 | [0047](0047-a-path-of-an-app-may-go-to-another-stand.md) | A path of an app may go to another stand, until it is told otherwise | accepted |
 | [0048](0048-one-archive-for-every-linux.md) | One archive for every Linux, and what does not start takes nothing's place | accepted |
 | [0049](0049-a-restart-leaves-the-session-on-windows-too.md) | A restart leaves the session on a Windows server too, by the way out OpenSSH leaves open | accepted |
+| [0050](0050-powershell-passes-turnouts-commands-on.md) | PowerShell passes turnout's commands on, and reads the user's | accepted |

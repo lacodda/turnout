@@ -53,7 +53,7 @@ pub fn run(from: PathBuf, to: String, credential: Option<String>, diff_only: boo
     progress::intro(format!("Copying {} → {name}:{dir}", from.display()));
     let step = Step::start(format!("Connecting to {} ...", host.label()));
     let session = remote::connect(&host.server, &host.credential)?;
-    let dialect = remote::dialect(&session, &host.server)?;
+    let dialect = remote::dialect(&session, &host.server);
     step.done(format!("Connected to {}", host.label()));
     remote::check_quotable(dialect, &[&dir])?;
     if plan.files == 0 {
@@ -198,7 +198,7 @@ fn send(session: &Session, dialect: Dialect, dir: &str, part: &Plan) -> Result<u
     // group of the one it is made in, not to this account's own.
     let group = match dialect {
         Dialect::Posix => Some(group_of(session, dir)?),
-        Dialect::Windows => None,
+        Dialect::Windows | Dialect::PowerShell => None,
     };
     let mut made = session.mkdir_all_made(dir)?;
     for sub in &part.dirs {
@@ -284,7 +284,7 @@ fn put_in_place(session: &Session, dialect: Dialect, moves: &[(String, String)])
                 let script = "while [ $# -gt 1 ]; do mv -f -- \"$1\" \"$2\" || exit 1; shift 2; done";
                 format!("sh -c {} turnout-move {}", dialect.quote(script), words.join(" "))
             }
-            Dialect::Windows => pairs
+            Dialect::Windows | Dialect::PowerShell => pairs
                 .iter()
                 .map(|(from, to)| {
                     format!(
@@ -413,7 +413,7 @@ mod tests {
     fn a_copy_sends_what_is_new_or_changed_and_removes_nothing() {
         let stand = crate::ssh::tests::Stand::spawn_shell();
         let session = stand.session();
-        let dialect = crate::shell::read_probe(&session.exec(crate::shell::PROBE).unwrap());
+        let dialect = stand.dialect(&session);
         let server = tempfile::tempdir().unwrap();
         let inbox = server.path().join("inbox");
         std::fs::create_dir_all(inbox.join("me@example.com").join("done")).unwrap();

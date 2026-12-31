@@ -1,6 +1,6 @@
 # Stands up the Windows server tests/windows_server.rs deploys to: OpenSSH
-# Server on this machine, answering with cmd.exe as it does out of the box,
-# and three local accounts that sign in to it with a password - two
+# Server on this machine, answering with cmd.exe as it does out of the box -
+# windows-sshd-shell.ps1 gives it another shell - and three local accounts that sign in to it with a password - two
 # administrators, whose keys share C:\ProgramData\ssh\administrators_authorized_keys,
 # and one ordinary account, whose key lives in its own profile.
 #
@@ -95,3 +95,4 @@ if ($LASTEXITCODE -ne 0) { throw "icacls could not open $deploys to the administ
 
 Set-JobVariable 'TURNOUT_E2E_SSH' '127.0.0.1:22'
 Set-JobVariable 'TURNOUT_E2E_DIR' $deploys
+Set-JobVariable 'TURNOUT_E2E_SHELL' 'cmd'

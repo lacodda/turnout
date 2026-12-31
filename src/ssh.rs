@@ -14,9 +14,10 @@
 //! not new to the codebase.
 
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use russh::client::{self, Handle, Msg};
@@ -30,6 +31,7 @@ use crate::agent;
 use crate::known_hosts::{self, Verdict};
 use crate::model::{Auth, Credential, Server};
 use crate::secrets;
+use crate::shell;
 
 /// Checks the host key a server presents against `known_hosts`, and learns
 /// the key of a host met for the first time (see [`crate::known_hosts`]).
@@ -168,7 +170,16 @@ pub struct Session {
     sftp: OnceCell<SftpSession>,
     runtime: Runtime,
     handle: Handle<HostKeyCheck>,
+    /// Where it is connected: what [`POWERSHELL_SERVERS`] goes by.
+    address: (String, u16),
 }
+
+/// The servers whose sshd hands a command to PowerShell, by address, as this
+/// run of turnout has learned them.
+///
+/// Of the run and not of a session: a deploy opens several, and the one it
+/// dials after the connection dropped has to speak as the first one did.
+static POWERSHELL_SERVERS: Mutex<BTreeSet<(String, u16)>> = Mutex::new(BTreeSet::new());
 
 impl Session {
     /// Open a session to `server` as `credential`.
@@ -238,7 +249,34 @@ impl Session {
             sftp: OnceCell::new(),
             runtime,
             handle,
+            address: (host.to_string(), port),
         })
+    }
+
+    /// Say whether this server hands a command to PowerShell. From then on
+    /// every session to it carries turnout's commands through.
+    pub fn set_powershell(&self, answers: bool) {
+        let mut servers = POWERSHELL_SERVERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if answers {
+            servers.insert(self.address.clone());
+        } else {
+            servers.remove(&self.address);
+        }
+    }
+
+    /// Whether this server is known to hand a command to PowerShell.
+    pub fn is_powershell(&self) -> bool {
+        POWERSHELL_SERVERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&self.address)
+    }
+
+    /// What the login shell answers to [`shell::PROBE`], whatever is known
+    /// about it.
+    pub fn probe_shell(&self) -> Result<String> {
+        let reply = self.runtime.block_on(exec(&self.handle, shell::PROBE, shell::PROBE))?;
+        Ok(String::from_utf8_lossy(&reply).into_owned())
     }
 
     /// The session's SFTP subsystem, opened on first use and shared after.
@@ -261,13 +299,21 @@ impl Session {
     /// [`Session::exec`] with stdout as it came, byte for byte: what reads a
     /// remote file in pieces has to count bytes, and a character split across
     /// two pieces would be mangled by decoding either half alone.
+    ///
+    /// The command is `sh`'s or `cmd.exe`'s; PowerShell is given it to pass on
+    /// ([`shell::through_powershell`]).
     pub fn exec_bytes(&self, command: &str) -> Result<Vec<u8>> {
-        self.runtime.block_on(exec(&self.handle, command))
+        if self.is_powershell() {
+            let carried = shell::through_powershell(command);
+            return self.runtime.block_on(exec(&self.handle, command, &carried)).map(shell::after_profile);
+        }
+        self.runtime.block_on(exec(&self.handle, command, command))
     }
 
     /// Run a remote command with its output streamed to this terminal as it
     /// arrives, and its exit code returned rather than judged: `turnout exec`
-    /// is transparent, the way `turnout run` is for local commands.
+    /// is transparent, the way `turnout run` is for local commands. The
+    /// command goes to the login shell as it is, whichever it is.
     pub fn run(&self, command: &str) -> Result<u32> {
         let mut stdout = std::io::stdout();
         let mut stderr = std::io::stderr();
@@ -670,14 +716,15 @@ async fn authenticate_with_agent(mut handle: Handle<HostKeyCheck>, user: &str) -
 }
 
 /// Run a command over a fresh channel and collect stdout, stderr and the exit
-/// status.
-async fn exec(handle: &Handle<HostKeyCheck>, command: &str) -> Result<Vec<u8>> {
+/// status. `sent` is the command as the server gets it, `command` as errors
+/// name it.
+async fn exec(handle: &Handle<HostKeyCheck>, command: &str, sent: &str) -> Result<Vec<u8>> {
     let mut channel: Channel<Msg> = handle
         .channel_open_session()
         .await
         .with_context(|| format!("cannot open a channel for '{command}'"))?;
     channel
-        .exec(true, command)
+        .exec(true, sent)
         .await
         .with_context(|| format!("cannot run remote command '{command}'"))?;
 
@@ -915,6 +962,7 @@ pub(crate) mod tests {
         /// Whether the stand forwards TCP (`direct-tcpip`), as sshd does
         /// unless `AllowTcpForwarding no` says otherwise.
         forwarding: Arc<AtomicBool>,
+        powershell: bool,
     }
 
     impl Stand {
@@ -926,7 +974,31 @@ pub(crate) mod tests {
         /// Windows, `sh -c` elsewhere, the shells sshd hands a command to on
         /// either - with their real output and exit codes.
         pub(crate) fn spawn_shell() -> Self {
-            Self::spawn_full(true, None, true)
+            Self::spawn_full(true, None, Shell::Machine)
+        }
+
+        /// A stand for each shell sshd hands a command to on this system: the
+        /// one of [`Stand::spawn_shell`], and on Windows PowerShell too, for
+        /// the servers that were given it - with a profile that says hello
+        /// before every command.
+        pub(crate) fn every_shell() -> Vec<Self> {
+            let mut stands = vec![Self::spawn_shell()];
+            if cfg!(windows) {
+                stands.push(Self::spawn_full(true, None, Shell::PowerShell));
+            }
+            stands
+        }
+
+        /// Whether the stand answers with PowerShell.
+        pub(crate) fn is_powershell(&self) -> bool {
+            self.powershell
+        }
+
+        /// Which shell answers, asked as the first command to a server asks.
+        pub(crate) fn dialect(&self, session: &Session) -> shell::Dialect {
+            let dialect = shell::read_probe(&session.probe_shell().unwrap());
+            session.set_powershell(dialect == shell::Dialect::PowerShell);
+            dialect
         }
 
         /// A stand that refuses passwords, the way a hardened sshd does.
@@ -947,14 +1019,14 @@ pub(crate) mod tests {
         /// key it does not have is refused the way a server refuses a key
         /// that is not on it yet.
         fn spawn_authorizing(authorized: russh::keys::PublicKey) -> Self {
-            Self::spawn_full(false, Some(authorized), false)
+            Self::spawn_full(false, Some(authorized), Shell::None)
         }
 
         fn spawn_with(passwords_accepted: bool) -> Self {
-            Self::spawn_full(passwords_accepted, None, false)
+            Self::spawn_full(passwords_accepted, None, Shell::None)
         }
 
-        fn spawn_full(passwords_accepted: bool, authorized: Option<russh::keys::PublicKey>, real_shell: bool) -> Self {
+        fn spawn_full(passwords_accepted: bool, authorized: Option<russh::keys::PublicKey>, real_shell: Shell) -> Self {
             let root = tempfile::tempdir().expect("a scratch directory for the SFTP root");
             let subsystem_opens = Arc::new(AtomicUsize::new(0));
             let served_root = root.path().to_path_buf();
@@ -1007,6 +1079,7 @@ pub(crate) mod tests {
                 subsystem_opens,
                 write_limit,
                 forwarding,
+                powershell: real_shell == Shell::PowerShell,
             }
         }
 
@@ -1066,6 +1139,18 @@ pub(crate) mod tests {
         }
     }
 
+    /// What a stand does with the commands it is sent.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Shell {
+        /// Answers a few words of its own.
+        None,
+        /// Runs them in `cmd /C` or `sh -c`.
+        Machine,
+        /// Runs them in Windows PowerShell.
+        #[cfg_attr(not(windows), allow(dead_code))]
+        PowerShell,
+    }
+
     struct Factory {
         root: PathBuf,
         subsystem_opens: Arc<AtomicUsize>,
@@ -1074,7 +1159,7 @@ pub(crate) mod tests {
         passwords_accepted: bool,
         /// When set, the only public key this stand accepts.
         authorized: Option<russh::keys::PublicKey>,
-        real_shell: bool,
+        real_shell: Shell,
     }
 
     impl server::Server for Factory {
@@ -1102,7 +1187,7 @@ pub(crate) mod tests {
         channels: HashMap<ChannelId, ServerChannel<ServerMsg>>,
         passwords_accepted: bool,
         authorized: Option<russh::keys::PublicKey>,
-        real_shell: bool,
+        real_shell: Shell,
     }
 
     fn rejected() -> AuthAnswer {
@@ -1166,13 +1251,20 @@ pub(crate) mod tests {
         async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut ServerSession) -> Result<(), Self::Error> {
             let command = String::from_utf8_lossy(data).into_owned();
             session.channel_success(channel)?;
-            if self.real_shell {
+            if self.real_shell != Shell::None {
                 #[cfg(windows)]
                 let mut shell = {
-                    let mut shell = std::process::Command::new("cmd");
                     // `raw_arg`: cmd reads its command line itself, and the
                     // quoting std would add around it is not what sshd sends.
-                    std::os::windows::process::CommandExt::raw_arg(&mut shell, format!("/C {command}"));
+                    let (program, line) = match self.real_shell {
+                        Shell::PowerShell => (
+                            "powershell",
+                            format!("-NoProfile -c \"echo 'Welcome to this server'; {}\"", command.replace('"', "\\\"")),
+                        ),
+                        _ => ("cmd", format!("/C {command}")),
+                    };
+                    let mut shell = std::process::Command::new(program);
+                    std::os::windows::process::CommandExt::raw_arg(&mut shell, line);
                     // System32 first, as sshd's own environment has it: a
                     // developer shell that puts Git's `usr/bin` ahead would
                     // hand `tar` to GNU tar, which reads `C:\...` as a host.
@@ -1257,7 +1349,7 @@ pub(crate) mod tests {
             let handler = TestSftp {
                 root: self.root.clone(),
                 files: HashMap::new(),
-                real_paths: self.real_shell,
+                real_paths: self.real_shell != Shell::None,
                 write_limit: self.write_limit.clone(),
             };
             tokio::spawn(async move {
@@ -2021,5 +2113,57 @@ pub(crate) mod tests {
         stand.refuse_forwarding();
         let failure = refused("forwarding is off");
         assert!(matches!(failure, OpenFailure::Prohibited), "{failure:?}");
+    }
+
+    /// A server that was given PowerShell takes turnout's commands all the
+    /// same: what they print comes back byte for byte, without the words of
+    /// the profile, their codes come back, and an error names the command as
+    /// it was asked for and not the line that carried it.
+    #[cfg(windows)]
+    #[test]
+    fn a_powershell_server_passes_commands_on() {
+        let stand = Stand::every_shell().pop().unwrap();
+        assert!(stand.is_powershell());
+        let session = stand.session();
+        assert_eq!(stand.dialect(&session), shell::Dialect::PowerShell);
+        let file = stand.home().join("caf\u{e9} \u{43f}.bin");
+        let bytes: Vec<u8> = (0..=255).collect();
+        std::fs::write(&file, &bytes).unwrap();
+        let read = shell::Dialect::PowerShell.read_file(&file.display().to_string());
+        assert_eq!(session.exec_bytes(&read).unwrap(), bytes);
+        assert_eq!(session.exec("echo \"a & b\" 'c' $PID `d ^| e").unwrap(), "\"a & b\" 'c' $PID `d | e\r\n");
+
+        let err = session.exec("echo no such site 1>&2& exit 7").unwrap_err().to_string();
+        assert_eq!(err, "remote command 'echo no such site 1>&2& exit 7' exited with 7: no such site");
+
+        // A session dialled later speaks the same without asking.
+        assert_eq!(stand.session().exec("echo again").unwrap(), "again\r\n");
+    }
+
+    /// `turnout exec` on a PowerShell server is PowerShell's: in the
+    /// directory, with the port, and with the code of the program it ended on.
+    #[cfg(windows)]
+    #[test]
+    fn a_command_typed_for_powershell_runs_in_powershell() {
+        let stand = Stand::every_shell().pop().unwrap();
+        let session = stand.session();
+        let dialect = stand.dialect(&session);
+        let site = stand.home().join("it's the site");
+        std::fs::create_dir(&site).unwrap();
+        let site = site.display().to_string();
+        let typed = |command: &str| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let line = dialect.typed_in(&site, &dialect.with_variable("STAND_PORT", "8100", command));
+            let code = session.runtime.block_on(super::run(&session.handle, &line, &mut out, &mut err)).unwrap();
+            (code, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned())
+        };
+        let (code, out, err) = typed("(Get-Location).Path; \"$env:STAND_PORT | 100%\" # and no more");
+        assert_eq!(out, format!("Welcome to this server\r\n{site}\r\n8100 | 100%\r\n"), "{err}");
+        assert_eq!(code, 0);
+        assert_eq!(typed("cmd /c exit 5").0, 5);
+        assert_eq!(typed("Write-Error 'no such service'").0, 1);
+        assert_eq!(typed("exit 9").0, 9);
+        // A program that failed on the way is not how the command ended.
+        assert_eq!(typed("cmd /c exit 5; 'went on'").0, 0);
     }
 }

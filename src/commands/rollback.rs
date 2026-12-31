@@ -218,7 +218,7 @@ impl Leg<'_> {
         let (route, name) = (&self.route, label(&self.route));
         let step = Step::start(format!("Looking at {name} ..."));
         let session = (means.connect)(route)?;
-        let dialect = remote::dialect(&session, &route.server)?;
+        let dialect = remote::dialect(&session, &route.server);
         remote::check_quotable(dialect, &[&route.path.dir])?;
         match &self.way {
             Way::Build(again) => step.done(format!("{name} goes from #{} to the build of {}", self.deploy.id, describe(again.record))),

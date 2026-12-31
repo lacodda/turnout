@@ -3,9 +3,11 @@ name: Windows server
 # turnout against a real Windows server: OpenSSH Server on the runner,
 # answering with cmd.exe as it does out of the box, taking deploys (as one
 # archive and file by file), backups, restores, rollbacks, `exec` and
-# `key setup` for administrators and for an ordinary account. The unit tests
-# run the same commands through a real cmd.exe; this is the real sshd around
-# it - its sessions, its SFTP server, its profiles and its key files.
+# `key setup` for administrators and for an ordinary account - and all of it
+# again with Windows PowerShell and with PowerShell 7 for a DefaultShell. The
+# unit tests run the same commands through a real cmd.exe and PowerShell; this
+# is the real sshd around them - its sessions, its SFTP server, its profiles
+# and its key files.
 #
 # Called by CI on every push and by Release and Publish on every tag, so no
 # version ships without it.
@@ -39,6 +41,14 @@ jobs:
       - name: Stand up OpenSSH Server
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/windows-sshd.ps1
       - name: Deploy, back up, restore, roll back and set up keys
+        run: cargo test --test windows_server -- --ignored
+      - name: Give the server Windows PowerShell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/windows-sshd-shell.ps1 powershell
+      - name: The same with Windows PowerShell
+        run: cargo test --test windows_server -- --ignored
+      - name: Give the server PowerShell 7
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/windows-sshd-shell.ps1 pwsh
+      - name: The same with PowerShell 7
         run: cargo test --test windows_server -- --ignored
       # sshd tells the client only "rejected"; why is in its own log.
       - name: What sshd logged

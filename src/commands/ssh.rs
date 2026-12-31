@@ -115,18 +115,23 @@ fn landing_shell(host: &Host) -> Option<Dialect> {
         return Some(known);
     }
     let session = remote::connect(&host.server, &host.credential).ok()?;
-    remote::dialect(&session, &host.server).ok()
+    Some(remote::dialect(&session, &host.server))
 }
 
 /// The command that turns a login into a shell in `dir`.
 ///
 /// `exec $SHELL -l` gives the account's own login shell, not `sh`; on
 /// Windows sshd runs the command under `cmd.exe`, and a bare `cmd` at the
-/// end of it stays open for input.
+/// end of it stays open for input. PowerShell is started again from itself -
+/// the same one, by its own path - and lands where it was started.
 pub fn landing_command(dialect: Dialect, dir: &str) -> String {
     match dialect {
         Dialect::Posix => format!("cd {} && exec $SHELL -l", dialect.quote(dir)),
         Dialect::Windows => format!("cd /d {} && cmd", dialect.quote(dir)),
+        Dialect::PowerShell => format!(
+            "Set-Location -LiteralPath {}; & (Get-Process -Id $PID).Path -NoLogo",
+            crate::shell::powershell_literal(dir)
+        ),
     }
 }
 
@@ -138,6 +143,10 @@ mod tests {
     fn the_landing_command_speaks_the_servers_shell() {
         assert_eq!(landing_command(Dialect::Posix, "/srv/app"), "cd '/srv/app' && exec $SHELL -l");
         assert_eq!(landing_command(Dialect::Windows, r"C:\site"), r#"cd /d "C:\site" && cmd"#);
+        assert_eq!(
+            landing_command(Dialect::PowerShell, r"C:\it's a site"),
+            r"Set-Location -LiteralPath 'C:\it''s a site'; & (Get-Process -Id $PID).Path -NoLogo"
+        );
     }
 
     fn credential(auth: Auth, key: Option<&std::path::Path>) -> Credential {

@@ -18,7 +18,7 @@
 //! is quoted with.
 
 use super::Run;
-use crate::shell::{POWERSHELL_SCRIPT_CHARS, powershell, powershell_literal};
+use crate::shell::{Dialect, POWERSHELL_SCRIPT_CHARS, SERVER_SHELL, powershell, powershell_in, powershell_literal};
 
 /// The run's files without their extension, in PowerShell.
 fn base(run: &Run) -> String {
@@ -29,8 +29,8 @@ fn base(run: &Run) -> String {
 /// error of a localized Windows is words the person has to read.
 const SAY: &str = "function Say($t) { $b = [Text.Encoding]::UTF8.GetBytes($t + \"`n\"); $o = [Console]::OpenStandardOutput(); $o.Write($b, 0, $b.Length) }\n";
 
-/// The command that starts `line` in the server's `cmd.exe`, apart from this
-/// session, or `None` when it is too long to be carried there.
+/// The command that starts `command` in `dir` in the server's shell, apart
+/// from this session, or `None` when it is too long to be carried there.
 ///
 /// The redirections come before the command: after it, the blanks around them
 /// would be read as the end of its last argument.
@@ -39,7 +39,20 @@ const SAY: &str = "function Say($t) { $b = [Text.Encoding]::UTF8.GetBytes($t + \
 /// `refused` - nothing was started, and running it another way would not help
 /// (no home to keep the log in); or `attached` - this server does not let a
 /// process leave the session, so the command has to be run in it.
-pub fn launch_command(run: &Run, line: &str) -> Option<String> {
+pub fn launch_command(run: &Run, dialect: Dialect, dir: &str, command: &str) -> Option<String> {
+    let shell = if dialect == Dialect::PowerShell {
+        // The script waits in a variable of its own: PowerShell's command
+        // line would need its quotes escaped, and a variable needs nothing.
+        format!(
+            "$env:TURNOUT_RUN_SHELL = $env:{SERVER_SHELL}\n$env:TURNOUT_RUN_ARGS = '-c \"iex $env:TURNOUT_RUN_COMMAND\"'\n$env:TURNOUT_RUN_COMMAND = {}",
+            powershell_literal(&powershell_in(dir, command))
+        )
+    } else {
+        format!(
+            "$env:TURNOUT_RUN_SHELL = $env:ComSpec\n$env:TURNOUT_RUN_ARGS = {}",
+            powershell_literal(&format!("/s /c \"{}\"", dialect.run_in(dir, command)))
+        )
+    };
     let script = format!(
         r#"{SAY}$ErrorActionPreference = 'Stop'
 $f = {base}
@@ -52,8 +65,7 @@ try {{
 $k = Add-Type -PassThru -Namespace Turnout -Name Kernel -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CreateProcess(IntPtr app, System.Text.StringBuilder line, IntPtr p, IntPtr t, bool inherit, uint flags, IntPtr env, string dir, byte[] start, byte[] made);'
 $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
 $env:TURNOUT_RUN = $f
-$env:TURNOUT_RUN_SHELL = $env:ComSpec
-$env:TURNOUT_RUN_ARGS = {args}
+{shell}
 $word = [IntPtr]::Size
 $start = New-Object byte[] 104
 $start[0] = $(if ($word -eq 8) {{ 104 }} else {{ 68 }})
@@ -66,7 +78,6 @@ try {{ [IO.File]::WriteAllText("$f.pid", "$id $((Get-Process -Id $id).StartTime.
 Say 'launched'
 "#,
         base = base(run),
-        args = powershell_literal(&format!("/s /c \"{line}\"")),
     );
     (script.chars().count() <= POWERSHELL_SCRIPT_CHARS).then(|| powershell(&script))
 }
@@ -119,8 +130,13 @@ pub fn forget_command(run: &Run) -> String {
 }
 
 /// The log, as a person types it.
-pub fn log(run: &Run) -> String {
-    format!("%USERPROFILE%\\.turnout\\runs\\{}.log", run.id)
+pub fn log(run: &Run, dialect: Dialect) -> String {
+    let home = if dialect == Dialect::PowerShell {
+        "$env:USERPROFILE"
+    } else {
+        "%USERPROFILE%"
+    };
+    format!("{home}\\.turnout\\runs\\{}.log", run.id)
 }
 
 #[cfg(test)]
@@ -134,14 +150,16 @@ mod tests {
         let run = Run {
             id: "20261231-235959-4294967295-4294967295".into(),
         };
-        let dir = r#"cd /d "D:\Sites\a customer's portal\public" && "#;
-        let longest = (0..3000)
-            .rev()
-            .find(|extra| launch_command(&run, &format!("{dir}{}", "x".repeat(*extra))).is_some())
-            .expect("an ordinary command fits");
-        assert!(longest >= 750, "only {longest} characters are left for a command");
-        let line = launch_command(&run, &format!("{dir}{}", "x".repeat(longest))).unwrap();
-        assert!(line.len() < 8_100, "{} characters", line.len());
+        let dir = r"D:\Sites\a customer's portal\public";
+        for (dialect, least) in [(Dialect::Windows, 750), (Dialect::PowerShell, 550)] {
+            let longest = (0..3000)
+                .rev()
+                .find(|chars| launch_command(&run, dialect, dir, &"x".repeat(*chars)).is_some())
+                .expect("an ordinary command fits");
+            assert!(longest >= least, "{dialect}: only {longest} characters are left for a command");
+            let line = launch_command(&run, dialect, dir, &"x".repeat(longest)).unwrap();
+            assert!(line.len() < 8_100, "{dialect}: {} characters", line.len());
+        }
         assert!(poll_command(&run, u64::MAX).len() < 8_100);
     }
 }
