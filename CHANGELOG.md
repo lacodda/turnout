@@ -7,6 +7,33 @@ a version cannot be published below the latest one without making `cargo
 install` and the changelog disagree about what is current. Nothing was withdrawn
 and nothing is missing - the number is simply unused.
 
+## [1.10.0] - 2026-12-31
+
+### Bug Fixes
+- Keep what is said to this machine off a proxy
+- Read SFTP past what a profile prints
+
+### Documentation
+- Say which Windows servers and which Linuxes
+
+### Features
+- List requests by the clock here
+- Read the bodies a HAR used to leave out
+- Start on any Linux
+- Let a restart on Windows outlive the connection
+- Work with a server that answers with PowerShell
+
+### Performance
+- Take memory from mimalloc in the static builds
+
+### Refactoring
+- Speak the protocol through lacodda-mcp
+
+### Testing
+- Import what only the tests use in the tests
+- Name the ways a stand answers
+- Look for the files of its own run only
+
 ## [1.9.0] - 2026-12-30
 
 ### Bug Fixes
