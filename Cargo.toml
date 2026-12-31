@@ -69,6 +69,8 @@ keyring = { version = "4", features = ["v1"] }
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 rustls = "0.23"
+# `turnout mcp`: the protocol, the line's own crate.
+lacodda-mcp = "0.1"
 # Desktop notifications under turnout's own name, the line's own crate.
 lacodda-toast = "0.1"
 russh = "0.67"

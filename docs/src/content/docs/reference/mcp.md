@@ -47,10 +47,10 @@ The server runs in the directory the client starts it in. That matters for one t
 | `doctor` | | The local checklist of [`turnout doctor --json`](/turnout/reference/doctor/), each check with its fix. It asks the stands, so it takes a few seconds; it repairs nothing |
 | `report` | | Everything at once, as [`turnout report --json`](/turnout/reference/report/) |
 
-A tool that cannot answer - no app by that name, an argument of the wrong type - says why in its answer, so the assistant can read it and ask again. Every tool is marked read-only for the client (`readOnlyHint`), and only `doctor` reaches beyond this machine.
+A tool that cannot answer - no app by that name, an argument of the wrong type or by a name the tool does not have - says why in its answer, so the assistant can read it and ask again. A misspelt argument is refused rather than dropped: `requests` with `aap: web` would otherwise answer about every app. Every tool is marked read-only for the client (`readOnlyHint`), and only `doctor` reaches beyond this machine.
 
 ## The protocol
 
-JSON-RPC 2.0, one message per line: `initialize`, `ping`, `tools/list` and `tools/call`. The server answers with protocol version `2025-06-18`, or with `2025-03-26` or `2024-11-05` when the client asks for one of those. Nothing but protocol is written to standard output; anything turnout has to say for itself goes to standard error. The server runs until the client closes its input ([ADR 0041](https://github.com/lacodda/turnout/blob/main/docs/adr/0041-an-assistant-reads-turnout-over-mcp.md)).
+The stdio transport: JSON-RPC 2.0, one message per line. Clients of every revision from 2024-11-05 to 2026-07-28 are answered in their own, by [`lacodda-mcp`](https://crates.io/crates/lacodda-mcp), the crate the line's servers share. Each document goes out as text, and an object as `structuredContent` too. Nothing but protocol is written to standard output; anything turnout has to say for itself goes to standard error. The server runs until the client closes its input ([ADR 0041](https://github.com/lacodda/turnout/blob/main/docs/adr/0041-an-assistant-reads-turnout-over-mcp.md)).
 
 No MCP in the conversation - an assistant in a browser, a colleague, an issue? [`turnout report`](/turnout/reference/report/) writes the same facts down as markdown to paste.

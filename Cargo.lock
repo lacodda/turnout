@@ -2107,6 +2107,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lacodda-mcp"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4eaa7aef1d851c086a3d0b167bb2a9ff414673bd5fd4b29fb2e541f2f827f694"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "lacodda-tear"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4355,6 +4365,7 @@ dependencies = [
  "indicatif",
  "jiff",
  "keyring",
+ "lacodda-mcp",
  "lacodda-tear",
  "lacodda-toast",
  "libc",

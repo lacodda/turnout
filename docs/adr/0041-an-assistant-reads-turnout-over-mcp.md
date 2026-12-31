@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-11-28
+- Since v1.10.0 the protocol is spoken by `lacodda-mcp`, the crate the line's servers share, by the same reasoning written down once ([rigger's ADR 0013](https://github.com/lacodda/rigger/blob/main/docs/adr/0013-one-mcp-server-for-the-line.md)); what the tools are and that they only read stands as written
 
 ## Context
 
