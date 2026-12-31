@@ -85,7 +85,7 @@ pub fn probe_one(server: &Server) -> Health {
 async fn probe(server: Server) -> Health {
     // No redirects: a stand that sends /health to its login page answered,
     // and the redirect is the answer.
-    let client = match reqwest::Client::builder()
+    let client = match crate::web::client_to(&server.url)
         .redirect(reqwest::redirect::Policy::none())
         .danger_accept_invalid_certs(server.accept_invalid_certs)
         .timeout(TIMEOUT)
@@ -119,7 +119,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 pub fn ask(url: &str, accept_invalid_certs: bool) -> std::result::Result<String, String> {
     let url = url.to_string();
     let answered = crate::utils::run_blocking(async move {
-        let client = reqwest::Client::builder()
+        let client = crate::web::client_to(&url)
             .redirect(reqwest::redirect::Policy::none())
             .danger_accept_invalid_certs(accept_invalid_certs)
             .timeout(CHECK_TIMEOUT)

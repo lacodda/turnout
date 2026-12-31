@@ -1046,6 +1046,105 @@ fn the_front_door_routes_by_name_and_says_who_is_not_running() {
     });
 }
 
+/// A proxy that passes nothing on and keeps count of who asked it to.
+fn counting_proxy() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = stream.read(&mut [0u8; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    (address, asked)
+}
+
+/// With `HTTP_PROXY` set, what goes to this machine - the dev server behind
+/// the front door, a stand behind the gateway, the check of that stand - goes
+/// straight there. The proxy used to be handed all of it, cookies included.
+#[test]
+fn a_proxy_is_not_asked_to_pass_anything_to_this_machine() {
+    let (dir, project) = workspace();
+    let (proxy, asked) = counting_proxy();
+    let asked = || asked.load(std::sync::atomic::Ordering::SeqCst);
+    let (stand_port, stand_listener) = reserved_port();
+    let (gateway_port, gateway_reservation) = reserved_port();
+    let (front, front_reservation) = reserved_port();
+    spawn_stand(stand_listener);
+    let through_the_proxy = |command: &mut assert_cmd::Command| {
+        for name in ["NO_PROXY", "no_proxy", "http_proxy", "ALL_PROXY", "all_proxy"] {
+            command.env_remove(name);
+        }
+        command.env("HTTP_PROXY", &proxy);
+    };
+
+    for (name, url) in [
+        ("here", format!("http://127.0.0.1:{stand_port}")),
+        ("away", "http://staging.example.com".into()),
+    ] {
+        turnout(dir.path()).args(["server", "add", name, "--url", &url]).assert().success();
+    }
+    turnout(dir.path())
+        .args(["app", "add", "web", "--path"])
+        .arg(&project)
+        .args(["--port", &gateway_port.to_string(), "--dev-port", &stand_port.to_string()])
+        .assert()
+        .success();
+    let mut checked = turnout(dir.path());
+    through_the_proxy(&mut checked);
+    checked.args(["use", "web", "here"]).assert().success();
+    assert_eq!(asked(), 0, "the stand's check went to the proxy");
+
+    drop(gateway_reservation);
+    drop(front_reservation);
+    let mut gateway = turnout_process(dir.path());
+    for name in ["NO_PROXY", "no_proxy", "http_proxy", "ALL_PROXY", "all_proxy"] {
+        gateway.env_remove(name);
+    }
+    let child = gateway
+        .env("HTTP_PROXY", &proxy)
+        .args(["gateway", "run", "--front-port", &front.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let _guard = ChildGuard(child);
+    wait_for_port(front);
+    wait_for_port(gateway_port);
+
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let hello = |port: u16, host: &str| {
+        let request = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://127.0.0.1:{port}/hello"));
+        let request = request.header("host", host);
+        runtime.block_on(async move { request.send().await.unwrap().status().as_u16() })
+    };
+    assert_eq!(hello(front, "web.localhost"), 200);
+    assert_eq!(hello(gateway_port, "localhost"), 200);
+    assert_eq!(asked(), 0, "the gateway or the front door went through the proxy");
+
+    // A stand elsewhere is reached the way the environment says, by the very
+    // same gateway: the address decides, not the name it was first met under.
+    turnout(dir.path())
+        .args(["server", "edit", "here", "--url", "http://staging.example.com"])
+        .assert()
+        .success();
+    assert_eq!(hello(gateway_port, "localhost"), 502);
+    assert_eq!(asked(), 1);
+    let mut checked = turnout(dir.path());
+    through_the_proxy(&mut checked);
+    let _ = checked.args(["use", "web", "away"]).output().unwrap();
+    assert_eq!(asked(), 2, "a stand elsewhere is asked through the proxy");
+}
+
 /// A stand-in for the OpenSSH client: prints the arguments it was given
 /// and exits, so a test can see what `turnout ssh` composed without opening
 /// a session. Reached through TURNOUT_SSH.

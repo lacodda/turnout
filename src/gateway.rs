@@ -26,9 +26,10 @@ pub(crate) const MAX_REQUEST_BODY: usize = 256 * 1024 * 1024;
 /// Cookies issued by stands, keyed by (app, server) - the browser never sees them.
 /// In-memory by design: restarting the gateway means logging in again (ADR 0002).
 pub(crate) type Jars = Arc<Mutex<HashMap<(String, String), Jar>>>;
-/// HTTP clients to the stands, keyed by server name and whether it accepts
-/// any certificate (see [`client_for`]).
-pub(crate) type Clients = Arc<Mutex<HashMap<(String, bool), reqwest::Client>>>;
+/// HTTP clients to the stands, keyed by server name, whether it accepts any
+/// certificate and whether it is this machine (see [`client_for`]).
+pub(crate) type Clients = Arc<Mutex<HashMap<ClientKey, reqwest::Client>>>;
+type ClientKey = (String, bool, bool);
 
 /// The cookie jars, as whatever went wrong while they were held left them.
 ///
@@ -40,7 +41,7 @@ pub(crate) fn lock_jars(jars: &Jars) -> MutexGuard<'_, HashMap<(String, String),
 }
 
 /// The stand clients, the same way: a cache is rebuilt on a miss anyway.
-fn lock_clients(clients: &Clients) -> MutexGuard<'_, HashMap<(String, bool), reqwest::Client>> {
+fn lock_clients(clients: &Clients) -> MutexGuard<'_, HashMap<ClientKey, reqwest::Client>> {
     clients.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -787,14 +788,16 @@ fn stand_to_client(message: StandMessage) -> Option<ClientMessage> {
 /// fixed the policy until the gateway restarted, and `turnout server edit
 /// NAME --insecure` - which `use`, the health check and the doctor all advise
 /// for a self-signed stand - changed nothing, while the WebSocket path, which
-/// reads it fresh, already obeyed it.
+/// reads it fresh, already obeyed it. Whether the stand is this machine
+/// decides about the proxy ([`crate::web::client_to`]) and moves with its
+/// address in the same way.
 fn client_for(clients: &Clients, server: &Server) -> Result<reqwest::Client> {
-    let key = (server.name.clone(), server.accept_invalid_certs);
+    let key = (server.name.clone(), server.accept_invalid_certs, crate::web::on_this_machine(&server.url));
     let mut cache = lock_clients(clients);
     if let Some(client) = cache.get(&key) {
         return Ok(client.clone());
     }
-    let client = reqwest::Client::builder()
+    let client = crate::web::client_to(&server.url)
         .redirect(reqwest::redirect::Policy::none())
         .danger_accept_invalid_certs(server.accept_invalid_certs)
         .connect_timeout(CONNECT_TIMEOUT)

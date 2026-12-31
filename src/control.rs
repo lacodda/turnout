@@ -298,12 +298,9 @@ fn request(control: &Control, method: reqwest::Method, path: &str, body: Option<
     let url = format!("http://127.0.0.1:{}{path}", control.port);
     let token = control.token.clone();
     crate::utils::run_blocking(async move {
-        // Never through a proxy: the address is this machine, and a proxy
-        // from the environment would see the token.
         // Longer than the gateway's own patience with a stand, so a check
         // that waits on one is answered rather than abandoned here.
-        let client = reqwest::Client::builder()
-            .no_proxy()
+        let client = crate::web::client_to(&url)
             .timeout(Duration::from_secs(10))
             .build()
             .context("cannot build the HTTP client")?;

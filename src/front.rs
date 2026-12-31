@@ -163,7 +163,8 @@ fn html_escape(text: &str) -> String {
 fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        // A dev server is always on this machine.
+        crate::web::client_to("http://localhost")
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("a plain HTTP client builds")

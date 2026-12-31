@@ -46,6 +46,7 @@ mod term;
 mod tunnel;
 mod update;
 mod utils;
+mod web;
 mod with;
 
 use clap::Parser;
