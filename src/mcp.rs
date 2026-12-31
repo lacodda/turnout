@@ -17,7 +17,7 @@
 use anyhow::{Result, bail};
 use lacodda_mcp::{Answer, Call, Server, Tool};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::requests::Filter;
 
@@ -206,6 +206,8 @@ fn document<T: Serialize>(view: &T) -> Result<Answer> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
 
     fn call(name: &str, arguments: Value) -> Value {
