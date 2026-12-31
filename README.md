@@ -81,7 +81,7 @@ Recent
 - **A template per framework.** `turnout app add` in a Next.js, Nuxt, SvelteKit, Astro, Vite, Angular, Cargo, Go, Django or .NET project gives the app its framework's port flag, API variable and build folder with nothing typed - and a template of your own beats the built-in ones. [Templates](https://lacodda.github.io/turnout/reference/templates/)
 - **Builds of every kind.** `build-next` and `build-multi` beside `build`: `turnout build --type next` from any directory, each type with its own output folder, a target that ships one, and a history that says which went where. [Build types](https://lacodda.github.io/turnout/reference/run/#build-types)
 - **Servers, logins and paths, apart** - joined into named targets, so `turnout deploy web-prod` works from any directory. [Entities](https://lacodda.github.io/turnout/concepts/entities/)
-- **A deploy that checks itself.** Only the files that changed go, `--diff` before, a health check after and a rollback when it fails, a history of every deploy; Linux and Windows servers alike. [deploy](https://lacodda.github.io/turnout/reference/deploy/)
+- **A deploy that checks itself.** Only the files that changed go, `--diff` before, a health check after and a rollback when it fails, a history of every deploy; Linux and Windows servers alike, whichever of `cmd.exe` and PowerShell the latter answer with. [deploy](https://lacodda.github.io/turnout/reference/deploy/)
 - **A group deployed as one.** `turnout consist front@stage` sends the front end and its API to their `stage` targets; when one fails its check, the other goes back to what it ran - and `turnout rollback --group front@stage` takes back both later. [consist](https://lacodda.github.io/turnout/reference/consist/)
 - **A stand that keeps up by itself.** `turnout watch web-stage` deploys every change to the build in the background, with a notification for each. [watch](https://lacodda.github.io/turnout/reference/watch/)
 - **Folders topped up on a stand.** `turnout copy ./inbox stage:/srv/app/inbox` sends what is new or changed, removes nothing, and leaves it writable for the folder's group. [copy](https://lacodda.github.io/turnout/reference/copy/)
@@ -117,7 +117,7 @@ irm https://raw.githubusercontent.com/lacodda/turnout/main/tools/install.ps1 | i
 curl -fsSL https://raw.githubusercontent.com/lacodda/turnout/main/tools/install.sh | sh
 ```
 
-Every way but `cargo install` also sets up the short alias `tn`. Archives for Windows x86_64, Linux x86_64 and arm64, and macOS arm64 are on [the releases page](https://github.com/lacodda/turnout/releases/latest); what each installer reads is in [Getting started](https://lacodda.github.io/turnout/getting-started/).
+Every way but `cargo install` also sets up the short alias `tn`. Archives for Windows x86_64, Linux x86_64 and arm64 - linked statically, for any distribution - and macOS arm64 are on [the releases page](https://github.com/lacodda/turnout/releases/latest); what each installer reads is in [Getting started](https://lacodda.github.io/turnout/getting-started/).
 
 ## Quick start
 
