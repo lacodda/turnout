@@ -19,12 +19,39 @@ jobs:
       # builds the program.
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # What the build needs besides Rust - protoc, NASM - if the repository says.
+      - if: hashFiles('.github/actions/prepare/action.yml') != ''
+        uses: ./.github/actions/prepare
       # The lyrn that wrote this workflow, from its release: a newer one comes
       # with the next version of the line's standard, by `lyrn upgrade`, not on
-      # its own one morning with rules nobody here has read yet.
+      # its own one morning with rules nobody here has read yet. The check runs
+      # where the program goes out - Windows for a program released for
+      # Windows alone, by release.toml - so lyrn is installed for either.
       - name: Install lyrn
+        if: runner.os != 'Windows'
+        # Downloaded whole and asked for again when the network fails: piped
+        # into sh, an answer of 503 passed this step and stopped the next one
+        # with "lyrn: command not found".
+        shell: bash
         run: |
-          curl -fsSL https://raw.githubusercontent.com/lacodda/lyrn/v2.18.0/tools/install.sh | LYRN_VERSION=v2.18.0 sh
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install-lyrn.sh" https://raw.githubusercontent.com/lacodda/lyrn/v2.28.1/tools/install.sh
+          LYRN_VERSION=v2.28.1 sh "$RUNNER_TEMP/install-lyrn.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install lyrn
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:LYRN_VERSION = "v2.28.1"
+          $env:LYRN_INSTALL_DIR = Join-Path $env:RUNNER_TEMP "lyrn"
+          $env:LYRN_NO_PATH = "1"
+          irm -MaximumRetryCount 5 -RetryIntervalSec 5 https://raw.githubusercontent.com/lacodda/lyrn/v2.28.1/tools/install.ps1 | iex
+          Add-Content $env:GITHUB_PATH $env:LYRN_INSTALL_DIR
       - name: Check the shopfronts
         run: lyrn check
+      # Further than the shopfronts, where the repository has a documentation
+      # site: every command, subcommand and flag on a page, and every link
+      # inside the site answering. The docs form writes a page for every
+      # command from the program's own `--help`, so a site it adds passes.
+      - name: Hold the site to the program
+        if: hashFiles('**/astro.config.mjs') != ''
+        run: lyrn docs check
