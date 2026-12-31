@@ -143,6 +143,7 @@ pub fn ready(app: &str, command: &str, address: Option<&str>, elapsed: Duration,
         open,
         buttons,
         stay: Stay::Short,
+        ..Toast::default()
     }
 }
 
@@ -168,6 +169,7 @@ pub fn up(name: &str, apps: &[Addressed], elapsed: Duration) -> Toast {
             .take(UP_BUTTONS)
             .collect(),
         stay: Stay::Short,
+        ..Toast::default()
     }
 }
 
@@ -192,6 +194,7 @@ pub fn finished(app: &str, command: &str, elapsed: Duration, link: Option<&str>,
             open: Some(url.to_string()),
             buttons: [Some(button("Open in browser", url)), places.log_button()].into_iter().flatten().collect(),
             stay: Stay::Short,
+            ..Toast::default()
         },
         None => Toast {
             title,
@@ -200,6 +203,7 @@ pub fn finished(app: &str, command: &str, elapsed: Duration, link: Option<&str>,
             open: places.log_url(),
             buttons: places.log_button().into_iter().chain([places.folder_button()]).collect(),
             stay: Stay::Short,
+            ..Toast::default()
         },
     }
 }
@@ -214,6 +218,7 @@ pub fn stopped(app: &str, command: &str, span: &str, places: &Places<'_>) -> Toa
         open: places.log_url(),
         buttons: places.log_button().into_iter().collect(),
         stay: Stay::Short,
+        ..Toast::default()
     }
 }
 
@@ -231,6 +236,7 @@ pub fn failed(app: &str, command: &str, how: &str, reason: Option<&str>, places:
         open: places.log_url(),
         buttons: places.log_button().into_iter().chain([places.folder_button()]).collect(),
         stay: Stay::Long,
+        ..Toast::default()
     }
 }
 
@@ -245,6 +251,7 @@ pub fn watch_failed(app: &str, server: &str, reason: &str, log: Option<&Path>) -
         open: log.map(file_url),
         buttons: log.map(|log| button("Show log", file_url(log))).into_iter().collect(),
         stay: Stay::Long,
+        ..Toast::default()
     }
 }
 
@@ -258,6 +265,7 @@ pub fn session_expired(app: &str, server: &str, login: &str) -> Toast {
         open: Some(login.to_string()),
         buttons: vec![button("Log in", login)],
         stay: Stay::Long,
+        ..Toast::default()
     }
 }
 
@@ -274,6 +282,7 @@ pub fn stand_down(server: &str, status: Option<u16>, app: &str, url: &str) -> To
         open: Some(url.to_string()),
         buttons: vec![button("Open the stand", url)],
         stay: Stay::Long,
+        ..Toast::default()
     }
 }
 
@@ -287,6 +296,7 @@ pub fn tunnel_down(route: &crate::tunnel::Route, reason: &str, log: Option<&Path
         open: log.map(file_url),
         buttons: log.map(|log| button("Show log", file_url(log))).into_iter().collect(),
         stay: Stay::Long,
+        ..Toast::default()
     }
 }
 

@@ -2127,9 +2127,9 @@ dependencies = [
 
 [[package]]
 name = "lacodda-toast"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf0066414fccd42bffaa0e0c5d0b2b44e333f60650dec823366b75c0d3272d33"
+checksum = "0d0da08ef4006b1ad8dd7d55d24fdeaa9b610a00104855baf70b2ec52c375915"
 dependencies = [
  "notify-rust",
  "serde",
