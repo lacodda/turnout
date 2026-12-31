@@ -49,7 +49,7 @@ When the probe itself fails, turnout assumes POSIX. That is what every release b
 
 An administrator can point sshd's `DefaultShell` at PowerShell - Windows PowerShell or PowerShell 7. Every command works there as on any other Windows server, and two languages meet:
 
-- **turnout's own commands stay `cmd.exe`'s.** PowerShell is handed each of them to pass on and nothing more: what they print and how they end comes back untouched, and whatever the account's profile prints is left out.
+- **turnout's own commands stay `cmd.exe`'s.** PowerShell is handed each of them to pass on and nothing more: what they print and how they end comes back untouched, and whatever the account's profile prints is left out - of file transfers as well, where such words make the `sftp` command give up with `Received message too long`.
 - **What you write for the server is PowerShell's**: a [path's restart](/turnout/reference/path/), a [health command](/turnout/reference/target/), what [`turnout exec`](/turnout/reference/exec/) is given. It runs in the shell that answers, with the account's profile, in the deploy directory, and ends with the exit code of the program it ended on - not with the 1 PowerShell makes of any failure.
 
 ```bash

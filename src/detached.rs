@@ -804,7 +804,8 @@ mod tests {
         assert_eq!(dialect, Dialect::PowerShell);
         let site = stand.home().join("it's the site & co");
         std::fs::create_dir(&site).unwrap();
-        let dir = site.display().to_string();
+        // PowerShell prints a directory by its long name.
+        let dir = dunce::canonicalize(&site).unwrap().display().to_string();
 
         let mut remote = Flaky::new(session, 1);
         let command = "Start-Sleep 1; (Get-Location).Path; \"100% `\"of`\" it\" # to the end";

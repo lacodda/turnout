@@ -12,6 +12,7 @@ mod envfile;
 mod envset;
 mod front;
 mod gateway;
+mod greeting;
 mod har;
 mod health;
 mod history;

@@ -28,6 +28,7 @@ use russh_sftp::protocol::OpenFlags;
 use tokio::runtime::Runtime;
 
 use crate::agent;
+use crate::greeting::{Greeting, PastGreeting};
 use crate::known_hosts::{self, Verdict};
 use crate::model::{Auth, Credential, Server};
 use crate::secrets;
@@ -833,11 +834,19 @@ async fn run(handle: &Handle<HostKeyCheck>, command: &str, stdout: &mut impl Wri
     code.ok_or_else(|| anyhow::anyhow!("remote command '{command}' ended without an exit status - the connection likely dropped"))
 }
 
-/// Open an SFTP subsystem over a fresh channel.
+/// Open an SFTP subsystem over a fresh channel, past anything the account's
+/// shell says on the way to it.
 async fn open_sftp(handle: &Handle<HostKeyCheck>) -> Result<SftpSession> {
     let channel = handle.channel_open_session().await.context("cannot open an SFTP channel")?;
     channel.request_subsystem(true, "sftp").await.context("cannot start the SFTP subsystem")?;
-    SftpSession::new(channel.into_stream()).await.context("cannot open SFTP")
+    let greeting = Greeting::default();
+    match SftpSession::new(PastGreeting::new(channel.into_stream(), greeting.clone())).await {
+        Ok(session) => Ok(session),
+        Err(err) => match greeting.words() {
+            Some(words) => bail!("cannot open SFTP: instead of an SFTP server the account's shell answered: {words}"),
+            None => Err(err).context("cannot open SFTP"),
+        },
+    }
 }
 
 /// How much goes over the wire between two progress callbacks. Small enough
@@ -1346,6 +1355,11 @@ pub(crate) mod tests {
             self.subsystem_opens.fetch_add(1, Ordering::SeqCst);
             let channel = self.channels.remove(&channel_id).expect("the subsystem channel was opened first");
             session.channel_success(channel_id)?;
+            // sshd reaches its SFTP server through the account's shell, and a
+            // shell reads its profile first.
+            if self.answers == Answers::PowerShell {
+                session.data(channel_id, b"Welcome to this server\r\n".to_vec())?;
+            }
             let handler = TestSftp {
                 root: self.root.clone(),
                 files: HashMap::new(),
@@ -2136,6 +2150,11 @@ pub(crate) mod tests {
         let err = session.exec("echo no such site 1>&2& exit 7").unwrap_err().to_string();
         assert_eq!(err, "remote command 'echo no such site 1>&2& exit 7' exited with 7: no such site");
 
+        // SFTP is reached through the same shell, and its words come first.
+        let beside = stand.home().join("settings.env").display().to_string().replace('\\', "/");
+        session.upload_bytes(b"A=1\n", &beside, |_| {}).unwrap();
+        assert_eq!(session.read_text(&beside).unwrap().as_deref(), Some("A=1\n"));
+
         // A session dialled later speaks the same without asking.
         assert_eq!(stand.session().exec("echo again").unwrap(), "again\r\n");
     }
@@ -2150,7 +2169,8 @@ pub(crate) mod tests {
         let dialect = stand.dialect(&session);
         let site = stand.home().join("it's the site");
         std::fs::create_dir(&site).unwrap();
-        let site = site.display().to_string();
+        // PowerShell prints a directory by its long name.
+        let site = dunce::canonicalize(site).unwrap().display().to_string();
         let typed = |command: &str| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let line = dialect.typed_in(&site, &dialect.with_variable("STAND_PORT", "8100", command));
