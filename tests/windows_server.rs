@@ -513,11 +513,18 @@ fn a_restart_outlives_the_connection_that_started_it() {
         let child = deploy();
         assert!(!ended.exists(), "the restart was over before the connection was cut");
         tear.cut(lacodda_tear::Cut::Now);
+        // A run is named by the process that started it: the other tests
+        // restart things as the same account.
+        let ours = format!("-{}-", child.id());
         let output = child.wait_with_output().unwrap();
         let said = printed(&output);
         assert!(output.status.success(), "{credential}: {said}");
         assert!(ended.exists(), "{credential}: turnout did not wait for the restart: {said}");
-        let left: Vec<_> = std::fs::read_dir(&runs).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        let left: Vec<String> = std::fs::read_dir(&runs)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(&ours))
+            .collect();
         assert!(left.is_empty(), "{credential}: a finished run leaves nothing behind: {left:?}");
 
         // This side goes for good, as with a closed laptop.
