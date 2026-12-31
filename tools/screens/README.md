@@ -10,7 +10,7 @@ docker network create tn-demo
 docker volume create tn-demo-home
 docker run -d --rm --name tn-demo-stand --network tn-demo --network-alias staging.example.com tn-demo-stand
 
-# work/bin/turnout: the release's x86_64-unknown-linux-gnu binary
+# work/bin/turnout: the release's x86_64-unknown-linux-musl binary
 # work/web/dist:    any build - the screens show ~25 MiB of chunks
 cp tools/screens/*.tape tools/screens/setup.sh work/
 for tape in deploy tour; do

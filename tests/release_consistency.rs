@@ -261,9 +261,9 @@ mod tests {
             .find("foreach ($old in $binary, $alias)")
             .expect("install.ps1 no longer moves turnout.exe and tn.exe aside before the copy");
         let copied = windows
-            .find("Copy-Item (Join-Path $tmp \"$name\\turnout.exe\") $binary")
-            .expect("install.ps1 no longer copies the binary from the archive");
-        assert!(moved < copied, "install.ps1 copies the new binary before moving the running one aside");
+            .find("Move-Item $new $binary")
+            .expect("install.ps1 no longer puts the new binary in place");
+        assert!(moved < copied, "install.ps1 puts the new binary in place before moving the running one aside");
         assert!(
             windows.contains("Move-Item $old \"$old.old-"),
             "install.ps1 must rename, not delete: a running binary cannot be deleted"
@@ -290,6 +290,9 @@ mod tests {
     /// getting turnout - self-update, the npm wrapper - has to know each one.
     /// A target added in one place and not the others is a platform where one
     /// install path works and the next says "no prebuilt binary".
+    ///
+    /// The names an older turnout asks for (`was:` in build.yml) are on the
+    /// page too, and nothing new asks for them.
     #[test]
     fn every_released_target_is_built_and_known_to_every_installer() {
         let manifest = read("release.toml");
@@ -299,13 +302,15 @@ mod tests {
             .map(|rest| rest.split_once('.').map_or(rest, |(target, _)| target))
             .collect();
         assert!(
-            targets.len() >= 4,
-            "release.toml lists {} targets, expected the four released ones: {targets:?}",
+            targets.len() >= 6,
+            "release.toml lists {} targets, expected the four released ones and two older names: {targets:?}",
             targets.len()
         );
 
         let workflow = read(".github/workflows/build.yml");
-        let built: Vec<&str> = workflow.lines().filter_map(|line| line.trim().strip_prefix("target: ")).collect();
+        let named = |key: &str| -> Vec<&str> { workflow.lines().filter_map(|line| line.trim().strip_prefix(key)).collect() };
+        let older = named("was: ");
+        let built = [named("target: "), older.clone()].concat();
         assert_eq!(
             {
                 let mut b = built.clone();
@@ -324,6 +329,13 @@ mod tests {
         let npm = read("npm/download.js");
         for target in &targets {
             let quoted = format!("\"{target}\"");
+            if older.contains(target) {
+                assert!(
+                    !self_update.contains(&quoted) && !npm.contains(&quoted),
+                    "{target} is a name for older versions only"
+                );
+                continue;
+            }
             assert!(self_update.contains(&quoted), "self-update does not know {target}");
             assert!(npm.contains(&quoted), "the npm wrapper does not know {target}");
         }

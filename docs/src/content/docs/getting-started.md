@@ -45,7 +45,7 @@ Via cargo:
 cargo install turnout
 ```
 
-Or download the archive for your platform from [Releases](https://github.com/lacodda/turnout/releases/latest) (Windows x86_64, Linux x86_64 and arm64, macOS arm64), unpack and put `turnout` on your `PATH`. The Linux builds start on glibc 2.28 and newer - Debian 10, Ubuntu 20.04, RHEL 8, Raspberry Pi OS and everything since; every build is held to that floor before it ships.
+Or download the archive for your platform from [Releases](https://github.com/lacodda/turnout/releases/latest) (Windows x86_64, Linux x86_64 and arm64, macOS arm64), unpack and put `turnout` on your `PATH`. The Linux builds are linked statically and start on any Linux: an old Debian, Raspberry Pi OS, Alpine. A static program looks names up itself, in `/etc/hosts` and DNS; if your stands answer to names from somewhere else - `.local` names over mDNS, a directory service - build turnout with `cargo install turnout`, which uses the system's own lookup.
 
 ### Installer options
 
@@ -57,6 +57,9 @@ Both scripts read these environment variables:
 | `TURNOUT_INSTALL_DIR` | Where the binary lands; defaults to `%LOCALAPPDATA%\Programs\turnout` on Windows and `~/.local/bin` elsewhere |
 | `TURNOUT_NO_PATH` | Leave the `PATH` alone: for an install into a scratch directory that should not end up on it |
 | `TURNOUT_NO_ALIAS` | Do not make the `tn` alias |
+| `TURNOUT_RELEASES_URL` | Take the release from a mirror of the releases page instead of GitHub |
+
+The new program is started once before it takes the old one's place. If it does not run on the machine, the installer says so and changes nothing.
 
 An update over a turnout that is running - a gateway, a dev server - goes through: the running binary steps aside and keeps working, and the next start is the new one.
 

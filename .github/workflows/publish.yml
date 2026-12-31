@@ -65,8 +65,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
-      - name: Install Linux build deps (keyring secret-service)
-        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
       # A version can only be published once, and a re-run - a tag published
       # again by hand - would otherwise fail on the duplicate and leave a red

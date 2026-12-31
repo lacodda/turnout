@@ -46,9 +46,13 @@ wraps = "turnout"
 [page]
 assets = [
     "turnout-{tag}-x86_64-pc-windows-msvc.zip",
+    "turnout-{tag}-x86_64-unknown-linux-musl.tar.gz",
+    "turnout-{tag}-aarch64-unknown-linux-musl.tar.gz",
+    "turnout-{tag}-aarch64-apple-darwin.tar.gz",
+    # The same two under the names 1.9.0 and older ask for when they update
+    # themselves (docs/adr/0048); 2.0 drops them.
     "turnout-{tag}-x86_64-unknown-linux-gnu.tar.gz",
     "turnout-{tag}-aarch64-unknown-linux-gnu.tar.gz",
-    "turnout-{tag}-aarch64-apple-darwin.tar.gz",
     # What each channel offers now: `self-update` reads it on the alpha one.
     "channels.json",
 ]

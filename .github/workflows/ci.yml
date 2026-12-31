@@ -22,12 +22,16 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
-      - name: Install Linux build deps (keyring secret-service)
+      # Tested as it goes out: linked statically (docs/adr/0048).
+      - name: Build for any Linux
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          echo "CARGO_BUILD_TARGET=$(uname -m)-unknown-linux-musl" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: ${{ runner.os == 'Linux' && (runner.arch == 'ARM64' && 'aarch64-unknown-linux-musl' || 'x86_64-unknown-linux-musl') || '' }}
       - uses: Swatinem/rust-cache@v2
       # What the build needs besides Rust - protoc, NASM - if the repository says.
       - if: hashFiles('.github/actions/prepare/action.yml') != ''
@@ -44,8 +48,8 @@ jobs:
   windows-server:
     uses: ./.github/workflows/windows-server.yml
 
-  # The release archives, built as a tag builds them - on the glibc floor for
-  # Linux - so a tag never meets the build for the first time.
+  # The release archives, built as a tag builds them, so a tag never meets the
+  # build for the first time.
   release-build:
     uses: ./.github/workflows/build.yml
 
@@ -57,8 +61,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Install Linux build deps (keyring secret-service)
-        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - name: Read rust-version from the manifest
         id: msrv
         run: echo "version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].rust_version')" >> "$GITHUB_OUTPUT"

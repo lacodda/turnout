@@ -51,3 +51,4 @@ Technical decisions that shape turnout, in the order they were made. Format: Con
 | [0045](0045-a-group-is-deployed-to-a-profile-as-one.md) | A profile is the end of a target's name, and a group goes to one as a whole | accepted |
 | [0046](0046-a-deploy-is-on-record-from-its-first-write.md) | A deploy is on record from its first write, and a group goes back as it went | accepted |
 | [0047](0047-a-path-of-an-app-may-go-to-another-stand.md) | A path of an app may go to another stand, until it is told otherwise | accepted |
+| [0048](0048-one-archive-for-every-linux.md) | One archive for every Linux, and what does not start takes nothing's place | accepted |

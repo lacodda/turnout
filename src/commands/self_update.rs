@@ -78,7 +78,7 @@ pub fn run(channel: Option<Channel>, assume_yes: bool, force: bool) -> Result<()
     step.update("Unpacking ...".to_string());
     let binary = asset.extract_binary(&archive)?;
     step.update("Replacing the binary ...".to_string());
-    let alias = install_binary(&exe, &binary)?;
+    let alias = install_binary(&exe, &binary, starts)?;
     step.done(format!("Updated to turnout {latest}"));
     if let Some(line) = alias.message() {
         println!("{line}");
@@ -204,8 +204,8 @@ impl Asset {
         // to download.
         let (target, kind) = match (std::env::consts::OS, std::env::consts::ARCH) {
             ("windows", "x86_64") => ("x86_64-pc-windows-msvc", ArchiveKind::Zip),
-            ("linux", "x86_64") => ("x86_64-unknown-linux-gnu", ArchiveKind::TarGz),
-            ("linux", "aarch64") => ("aarch64-unknown-linux-gnu", ArchiveKind::TarGz),
+            ("linux", "x86_64") => ("x86_64-unknown-linux-musl", ArchiveKind::TarGz),
+            ("linux", "aarch64") => ("aarch64-unknown-linux-musl", ArchiveKind::TarGz),
             ("macos", "aarch64") => ("aarch64-apple-darwin", ArchiveKind::TarGz),
             (os, arch) => bail!("no prebuilt turnout binary for {os}/{arch} - build it yourself with `cargo install turnout --force`"),
         };
@@ -313,8 +313,8 @@ fn extract_from_tar_gz(archive: &[u8], wanted: &str) -> Result<Vec<u8>> {
 /// leaves `tn` answering with the previous release under the same name. They
 /// are one function so that neither can be done without the other - the field
 /// report this fixes was exactly that half-update.
-fn install_binary(exe: &Path, replacement: &Path) -> Result<crate::alias::Outcome> {
-    replace_running_binary(exe, replacement)?;
+fn install_binary(exe: &Path, replacement: &Path, starts: impl Fn(&Path) -> Result<()>) -> Result<crate::alias::Outcome> {
+    replace_running_binary(exe, replacement, starts)?;
     Ok(crate::alias::refresh(exe))
 }
 
@@ -323,7 +323,13 @@ fn install_binary(exe: &Path, replacement: &Path) -> Result<crate::alias::Outcom
 /// The old binary is only removed on a later run: on Windows it is still
 /// mapped and cannot be deleted, and on Unix keeping it costs one stale file
 /// until the next command sweeps it.
-fn replace_running_binary(exe: &Path, replacement: &Path) -> Result<()> {
+///
+/// The new one is started before the old one is given up: a build this machine
+/// cannot run - another processor, a library it does not have, an antivirus
+/// that holds it back - changes nothing here. Where it will live rather than
+/// where it was unpacked, because some machines run nothing from a temporary
+/// directory.
+fn replace_running_binary(exe: &Path, replacement: &Path, starts: impl Fn(&Path) -> Result<()>) -> Result<()> {
     let backup = backup_path(exe);
     let _ = std::fs::remove_file(&backup);
     std::fs::rename(exe, &backup).with_context(|| format!("cannot move the running binary aside to {} - is turnout running elsewhere?", backup.display()))?;
@@ -335,6 +341,31 @@ fn replace_running_binary(exe: &Path, replacement: &Path) -> Result<()> {
         return Err(err).with_context(|| format!("cannot install the new binary at {}", exe.display()));
     }
     let _ = std::fs::remove_file(replacement);
+    if let Err(err) = starts(exe) {
+        std::fs::remove_file(exe)
+            .and_then(|()| std::fs::rename(&backup, exe))
+            .with_context(|| format!("the new binary does not start, and the one before it is at {}", backup.display()))?;
+        return Err(err.context("the new version does not start on this machine, so nothing was changed"));
+    }
+    Ok(())
+}
+
+/// Whether the binary at `exe` runs here at all: `--version` ends before
+/// turnout reads a setting or clears the binary it replaced.
+fn starts(exe: &Path) -> Result<()> {
+    let out = std::process::Command::new(exe)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .with_context(|| format!("cannot start {}", exe.display()))?;
+    if !out.status.success() {
+        bail!(
+            "{} --version ended with {}: {}",
+            exe.display(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
     Ok(())
 }
 
@@ -376,6 +407,11 @@ fn sweep_backups_beside(exe: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stands in for a new binary that runs: the files here are not programs.
+    fn runs(_: &Path) -> Result<()> {
+        Ok(())
+    }
 
     #[test]
     fn cargo_installs_are_recognized() {
@@ -462,10 +498,10 @@ mod tests {
 
         let unix = Asset {
             tag: "v0.5.0".to_string(),
-            target: "x86_64-unknown-linux-gnu",
+            target: "x86_64-unknown-linux-musl",
             kind: ArchiveKind::TarGz,
         };
-        assert_eq!(unix.file_name(), "turnout-v0.5.0-x86_64-unknown-linux-gnu.tar.gz");
+        assert_eq!(unix.file_name(), "turnout-v0.5.0-x86_64-unknown-linux-musl.tar.gz");
     }
 
     #[test]
@@ -509,7 +545,7 @@ mod tests {
             header.set_mode(0o755);
             header.set_cksum();
             builder
-                .append_data(&mut header, "turnout-v0.5.0-x86_64-unknown-linux-gnu/turnout", &payload[..])
+                .append_data(&mut header, "turnout-v0.5.0-x86_64-unknown-linux-musl/turnout", &payload[..])
                 .unwrap();
             builder.finish().unwrap();
         }
@@ -544,7 +580,7 @@ mod tests {
         let replacement = dir.path().join("staged-turnout");
         std::fs::write(&replacement, b"new version").unwrap();
 
-        let outcome = install_binary(&exe, &replacement).unwrap();
+        let outcome = install_binary(&exe, &replacement, runs).unwrap();
 
         assert_eq!(std::fs::read(&exe).unwrap(), b"new version");
         assert_eq!(
@@ -597,7 +633,7 @@ mod tests {
         std::fs::write(&replacement, b"new version").unwrap();
 
         // Run the update the way `tn self-update` does: current_exe is the alias.
-        install_binary(&alias, &replacement).unwrap();
+        install_binary(&alias, &replacement, runs).unwrap();
 
         assert!(alias.exists(), "the alias must survive an update run under its own name");
         assert!(exe.exists(), "the primary name must survive an update run under the alias");
@@ -609,6 +645,26 @@ mod tests {
         );
     }
 
+    /// A release that does not run here - built against a newer C library, for
+    /// another processor - takes nothing's place, under either name.
+    #[test]
+    fn a_binary_that_does_not_start_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("turnout");
+        std::fs::write(&exe, b"old version").unwrap();
+        let alias = crate::alias::path_beside(&exe);
+        crate::alias::link(&exe, &alias).unwrap();
+        let replacement = dir.path().join("staged-turnout");
+        std::fs::write(&replacement, b"not a program at all").unwrap();
+
+        let said = format!("{:#}", install_binary(&exe, &replacement, starts).unwrap_err());
+
+        assert!(said.contains("nothing was changed") && said.contains("cannot start"), "{said}");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old version");
+        assert_eq!(std::fs::read(&alias).unwrap(), b"old version");
+        assert!(!backup_path(&exe).exists(), "the old binary is left under a second name");
+    }
+
     /// An install that never had an alias must not grow one from an update.
     #[test]
     fn an_update_does_not_invent_an_alias() {
@@ -618,7 +674,7 @@ mod tests {
         let replacement = dir.path().join("staged-turnout");
         std::fs::write(&replacement, b"new version").unwrap();
 
-        let outcome = install_binary(&exe, &replacement).unwrap();
+        let outcome = install_binary(&exe, &replacement, runs).unwrap();
 
         assert!(!crate::alias::path_beside(&exe).exists());
         assert!(matches!(outcome, crate::alias::Outcome::Absent));
@@ -634,7 +690,7 @@ mod tests {
         let replacement = dir.path().join("new-turnout");
         std::fs::write(&replacement, b"new").unwrap();
 
-        replace_running_binary(&exe, &replacement).unwrap();
+        replace_running_binary(&exe, &replacement, runs).unwrap();
 
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         assert_eq!(std::fs::read(backup_path(&exe)).unwrap(), b"old");

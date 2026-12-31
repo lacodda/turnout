@@ -4,13 +4,18 @@ $ErrorActionPreference = "Stop"
 
 $repo = "lacodda/turnout"
 
+# Where the releases are: GitHub's page of them, unless
+# $env:TURNOUT_RELEASES_URL names another - a mirror, or the test that serves
+# a release from the machine it runs on.
+$releases = if ($env:TURNOUT_RELEASES_URL) { $env:TURNOUT_RELEASES_URL } else { "https://github.com/$repo/releases" }
+
 # The tag comes from the /releases/latest redirect rather than the REST API:
 # unauthenticated API calls are capped at 60 per hour per IP, and an installer
 # that fails because someone else on the same address ran it is no installer.
 # $env:TURNOUT_VERSION pins a specific release.
 $tag = $env:TURNOUT_VERSION
 if (-not $tag) {
-    $request = [Net.HttpWebRequest]::Create("https://github.com/$repo/releases/latest")
+    $request = [Net.HttpWebRequest]::Create("$releases/latest")
     $request.AllowAutoRedirect = $false
     $request.UserAgent = "turnout-installer"
     try {
@@ -26,7 +31,7 @@ if (-not $tag -or $tag -notmatch '^v\d') {
 }
 
 $name = "turnout-$tag-x86_64-pc-windows-msvc"
-$url = "https://github.com/$repo/releases/download/$tag/$name.zip"
+$url = "$releases/download/$tag/$name.zip"
 $dir = if ($env:TURNOUT_INSTALL_DIR) { $env:TURNOUT_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\turnout" }
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "turnout-install-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -38,7 +43,9 @@ $alias = Join-Path $dir "tn.exe"
 $existing = Get-Command tn -ErrorAction SilentlyContinue
 try {
     Write-Host "Downloading $url"
-    Invoke-WebRequest $url -OutFile (Join-Path $tmp "turnout.zip")
+    # -UseBasicParsing: Windows PowerShell otherwise wants Internet Explorer's
+    # engine, which Server Core and a fresh machine do not have.
+    Invoke-WebRequest $url -OutFile (Join-Path $tmp "turnout.zip") -UseBasicParsing
     # Not Expand-Archive: Windows PowerShell 5.1 started from PowerShell 7
     # inherits PS7's module path, loads PS7's Archive module and dies in it.
     # The two-argument ExtractToDirectory exists on .NET Framework 4.5 and
@@ -46,6 +53,28 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp "turnout.zip"), $tmp)
     New-Item -ItemType Directory -Force $dir | Out-Null
+    # Started once before it takes the place of the one that is there: a
+    # program that does not run on this machine changes nothing on it.
+    $new = Join-Path $dir "turnout.new.exe"
+    Copy-Item (Join-Path $tmp "$name\turnout.exe") $new -Force
+    $starts = $false
+    try {
+        # Not with `&`: what Windows cannot load, PowerShell hands on to the
+        # shell, which answers with a window and waits for a click.
+        $start = New-Object Diagnostics.ProcessStartInfo $new, "--version"
+        $start.UseShellExecute = $false
+        $start.RedirectStandardOutput = $true
+        $run = [Diagnostics.Process]::Start($start)
+        $run.StandardOutput.ReadToEnd() | Out-Null
+        $run.WaitForExit()
+        $starts = $run.ExitCode -eq 0
+    } catch {
+        Write-Host $_.Exception.Message
+    }
+    if (-not $starts) {
+        Remove-Item $new -Force -ErrorAction SilentlyContinue
+        throw "turnout $tag does not start on this system, so nothing was changed; build it here instead: cargo install turnout"
+    }
     # A running turnout.exe cannot be overwritten or deleted, but it can be
     # renamed: the old one steps aside, so an update does not fail while a
     # gateway or a dev server runs. tn.exe is the same file under a second
@@ -56,7 +85,7 @@ try {
             Move-Item $old "$old.old-$([guid]::NewGuid())" -Force
         }
     }
-    Copy-Item (Join-Path $tmp "$name\turnout.exe") $binary -Force
+    Move-Item $new $binary -Force
 } finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

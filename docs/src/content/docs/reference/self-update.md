@@ -62,7 +62,7 @@ The executable being replaced is the one currently running. Windows keeps it loc
 
 That leftover is deleted by the next turnout command you run, whatever it is, since by then it is no longer the running image. Unix does not need the dance, but follows the same path so there is one behaviour to reason about.
 
-If installing the new binary fails partway, the old one is moved back: the command never leaves you without a working turnout.
+If installing the new binary fails partway, or the new one does not start on this machine, the old one is moved back: the command never leaves you without a working turnout.
 
 ## The `tn` alias
 
