@@ -13,7 +13,8 @@ use std::io::Read;
 
 use serde_json::{Map, Value, json};
 
-use crate::requests::{BODY_CAP, Captured, Exchange, REDACTED, cookie_names, iso8601_millis, redact_pairs, secret_name};
+use crate::redact;
+use crate::requests::{BODY_CAP, Captured, Exchange, REDACTED, cookie_names, iso8601_millis, redact_pairs};
 
 /// What the file says about itself.
 pub const SANITIZED: &str = "Sanitized by turnout: the values of cookies, of Authorization, and of every header, \
@@ -249,36 +250,51 @@ fn content(body: &Captured, headers: &[(String, String)], found: &mut Vec<String
         return Content::default();
     }
     let mime = header(headers, "content-type").unwrap_or_default().to_ascii_lowercase();
-    let coding = header(headers, "content-encoding")
-        .map(|coding| coding.trim().to_ascii_lowercase())
-        .filter(|coding| !coding.is_empty() && coding != "identity");
-    let (bytes, whole) = match coding.as_deref() {
-        None => (body.kept.clone(), !body.cut()),
-        Some("gzip" | "x-gzip") => {
-            let (bytes, whole) = inflate(flate2::read::GzDecoder::new(&body.kept[..]));
-            (bytes, whole && !body.cut())
-        }
-        Some("deflate") => {
-            // Meant to be zlib-wrapped; some servers send raw deflate.
-            let (bytes, whole) = inflate(flate2::read::ZlibDecoder::new(&body.kept[..]));
-            let (bytes, whole) = if bytes.is_empty() {
-                inflate(flate2::read::DeflateDecoder::new(&body.kept[..]))
-            } else {
-                (bytes, whole)
-            };
-            (bytes, whole && !body.cut())
-        }
-        Some(other) => {
-            return Content::left_out(body.size, format!("compressed with {other}, which turnout does not read - left out"));
-        }
-    };
+    let (mut bytes, mut whole) = (body.kept.clone(), !body.cut());
+    let codings = header(headers, "content-encoding").unwrap_or_default().to_ascii_lowercase();
+    // Listed in the order they were applied: the last one comes off first.
+    for coding in codings
+        .split(',')
+        .map(str::trim)
+        .rev()
+        .filter(|coding| !coding.is_empty() && *coding != "identity")
+    {
+        let Some((read, to_the_end)) = decode(coding, &bytes) else {
+            return Content::left_out(body.size, format!("compressed with {coding}, which turnout does not read - left out"));
+        };
+        (bytes, whole) = (read, whole && to_the_end);
+    }
     let size = bytes.len() as u64;
     let cut = (!whole).then(|| format!("cut at {} - the gateway keeps the first part of a body", crate::progress::human_bytes(size)));
+    let text = |text: String| Content {
+        text: Some(text),
+        encoding: None,
+        comment: cut.clone(),
+        size,
+    };
 
     if mime.starts_with("multipart/") {
-        return Content::left_out(size, "a multipart body - left out, as its parts are not checked for secrets");
+        // The boundary keeps its case, which `mime` has lost.
+        let content_type = header(headers, "content-type").unwrap_or_default();
+        return match redact::multipart(&bytes, &content_type, found) {
+            Some(parts) => text(parts),
+            None => Content::left_out(
+                size,
+                "a multipart body without the boundary its header names - left out, as its parts cannot be checked for secrets",
+            ),
+        };
     }
-    let Ok(text) = std::str::from_utf8(&bytes) else {
+    let (json, form) = (mime.contains("json"), mime.contains("x-www-form-urlencoded"));
+    // A body cut in the middle of a character is still text.
+    let read = if whole {
+        std::str::from_utf8(&bytes).ok()
+    } else {
+        redact::text_so_far(&bytes)
+    };
+    let Some(read) = read else {
+        if json || form {
+            return Content::left_out(size, "not UTF-8 - left out, as its fields cannot be checked for secrets");
+        }
         return Content {
             text: Some(base64(&bytes)),
             encoding: Some("base64"),
@@ -286,28 +302,53 @@ fn content(body: &Captured, headers: &[(String, String)], found: &mut Vec<String
             size,
         };
     };
-    let text = if mime.contains("x-www-form-urlencoded") {
-        redact_pairs(text, found)
-    } else if mime.contains("json") || text.trim_start().starts_with(['{', '[']) {
-        match serde_json::from_str::<Value>(text) {
-            Ok(mut value) => {
-                redact_json(&mut value, found);
-                value.to_string()
-            }
-            Err(_) if mime.contains("json") => {
-                return Content::left_out(size, "JSON that does not parse whole - left out, as its fields cannot be checked for secrets");
-            }
-            Err(_) => text.to_string(),
-        }
-    } else {
-        text.to_string()
-    };
-    Content {
-        text: Some(text),
-        encoding: None,
-        comment: cut,
-        size,
+    if form {
+        return text(redact_pairs(read, found));
     }
+    if json || read.trim_start().starts_with(['{', '[']) {
+        return match redact::json_text(read, found) {
+            Some(checked) => text(checked),
+            None if json => Content::left_out(size, "not JSON, though it says so - left out, as its fields cannot be checked for secrets"),
+            None => text(read.to_string()),
+        };
+    }
+    text(read.to_string())
+}
+
+/// `bytes` with one content coding taken off, and whether they were read to
+/// the end; `None` for a coding turnout does not read.
+fn decode(coding: &str, bytes: &[u8]) -> Option<(Vec<u8>, bool)> {
+    Some(match coding {
+        "gzip" | "x-gzip" => inflate(flate2::read::MultiGzDecoder::new(bytes)),
+        "deflate" => {
+            // Meant to be zlib-wrapped; some servers send raw deflate.
+            let (read, whole) = inflate(flate2::read::ZlibDecoder::new(bytes));
+            if read.is_empty() {
+                inflate(flate2::read::DeflateDecoder::new(bytes))
+            } else {
+                (read, whole)
+            }
+        }
+        "br" => inflate(brotli_decompressor::Decompressor::new(bytes, 8192)),
+        "zstd" => {
+            // One frame, as a rule, but the format allows several in a row.
+            let mut rest = bytes;
+            let mut out = Vec::new();
+            while !rest.is_empty() {
+                let Ok(frame) = ruzstd::decoding::StreamingDecoder::new(&mut rest) else {
+                    return Some((out, false));
+                };
+                let (read, whole) = inflate(frame);
+                out.extend(read);
+                if !whole || out.len() >= INFLATED_CAP {
+                    out.truncate(INFLATED_CAP);
+                    return Some((out, whole && rest.is_empty()));
+                }
+            }
+            (out, true)
+        }
+        _ => return None,
+    })
 }
 
 /// Read a decoder to its end, or to [`INFLATED_CAP`]; whether it got to the
@@ -328,36 +369,6 @@ fn inflate(mut reader: impl Read) -> (Vec<u8>, bool) {
             }
             Err(_) => return (out, false),
         }
-    }
-}
-
-/// Replace the values of the fields named like secrets, at any depth; what
-/// they held goes to `found`.
-fn redact_json(value: &mut Value, found: &mut Vec<String>) {
-    match value {
-        Value::Object(fields) => {
-            for (name, field) in fields.iter_mut() {
-                if secret_name(name) {
-                    leaves(field, found);
-                    *field = json!(REDACTED);
-                } else {
-                    redact_json(field, found);
-                }
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(|item| redact_json(item, found)),
-        _ => {}
-    }
-}
-
-/// Every string and number under `value`, as text.
-fn leaves(value: &Value, found: &mut Vec<String>) {
-    match value {
-        Value::String(text) => found.push(text.clone()),
-        Value::Number(number) => found.push(number.to_string()),
-        Value::Array(items) => items.iter().for_each(|item| leaves(item, found)),
-        Value::Object(fields) => fields.values().for_each(|field| leaves(field, found)),
-        _ => {}
     }
 }
 
@@ -426,20 +437,46 @@ mod tests {
     #[test]
     fn what_cannot_be_checked_is_left_out() {
         let found = &mut Vec::new();
-        let multipart = content(
-            &body(b"--x\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nhunter2\r\n--x--"),
-            &typed("multipart/form-data; boundary=x"),
-            found,
-        );
-        assert_eq!(multipart.text, None);
-        assert!(multipart.comment.unwrap().contains("multipart"));
-        let broken = content(&body(br#"{"password":"hunt"#), &typed("application/json"), found);
-        assert_eq!(broken.text, None, "half a JSON body went out unchecked");
-        let mut headers = typed("application/json");
-        headers.push(("content-encoding".into(), "br".into()));
-        let brotli = content(&body(b"\x1b\x00"), &headers, found);
-        assert_eq!(brotli.text, None);
-        assert!(brotli.comment.unwrap().contains("br"));
+        let coded = |coding: &str| {
+            let mut headers = typed("application/json");
+            headers.push(("content-encoding".into(), coding.into()));
+            headers
+        };
+        for (sent, headers, why) in [
+            (&b"--x\r\n\r\nhunter2\r\n--x--"[..], typed("multipart/form-data"), "multipart"),
+            (b"{password: hunter2}", typed("application/json"), "not JSON"),
+            // `пароль=...` as a page in windows-1251 sends it.
+            (b"password=\xef\xe0\xf0", typed("application/x-www-form-urlencoded"), "not UTF-8"),
+            (b"{\"password\":\"\xef\xe0\xf0\"}", typed("application/json"), "not UTF-8"),
+            (b"whatever", coded("snappy"), "compressed with snappy"),
+        ] {
+            let left = content(&body(sent), &headers, found);
+            assert_eq!((left.text, left.encoding), (None, None), "{why}");
+            let comment = left.comment.unwrap();
+            assert!(comment.contains(why), "{comment}");
+        }
+    }
+
+    /// The gateway keeps the first megabyte of a body: what is there of its
+    /// JSON is shown, checked field by field, wherever the cut fell - inside a
+    /// character too, which used to send the whole text out as binary,
+    /// unchecked.
+    #[test]
+    fn json_cut_short_is_shown_without_its_secrets() {
+        let whole = "{\"password\":\"hunter2\",\"name\":\"é".as_bytes();
+        for kept in [whole, &whole[..whole.len() - 1], &whole[..20]] {
+            let cut = Captured {
+                kept: kept.to_vec(),
+                size: 5_000_000,
+            };
+            for mime in ["application/json", "text/plain"] {
+                let read = content(&cut, &typed(mime), &mut Vec::new());
+                let text = read.text.expect("the first part of it is shown");
+                assert_eq!(read.encoding, None);
+                assert!(text.starts_with("{\"password\":\"[redacted]\"") && !text.contains("hunt"), "{text}");
+                assert!(read.comment.unwrap().starts_with("cut at"));
+            }
+        }
     }
 
     #[test]
@@ -452,6 +489,69 @@ mod tests {
         let read = content(&body(&encoder.finish().unwrap()), &headers, &mut Vec::new());
         assert_eq!(read.text.as_deref(), Some(r#"{"ok":true,"token":"[redacted]"}"#));
         assert_eq!(read.comment, None);
+    }
+
+    fn unhex(hex: &str) -> Vec<u8> {
+        (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap()).collect()
+    }
+
+    /// `{"token":"abc-def-ghi","items":[{"id":0,"name":"user number 0",...` for
+    /// twelve users, compressed by the C libraries Node is built with.
+    const BROTLI: &str = "\
+         1b4c02202c0b78c315f26b9ee1ba75358d62b184c7af45f6ccfaeae0907c1c6cf5894b32b1b30a4b4b1d96ae2a436b9196b1b420b273ff\
+         a678a0ff1487564869b031b61c3f8c669d2dff408bf50b2d9e7c82c6b480386f844d044da19d176019b11be730c16992cb14b7691e33bc\
+         66f9cc9d45ae448442d507\
+         ";
+    const ZSTD: &str = "\
+         28b52ffd604d018d04004286161b70d739c60577aa2ead0dadbc23e5f4ff22b8ae9b99b12951554f095340b56918665914254910e4380c\
+         4335a7c707d73f30f82ca70bf5eeb4e8d47b14bd7e5bce59ac216609b08eda21739a110684e010f138cb6bf782015a0a1700d33b83f4d6\
+         10bdcb412f85815ac077a066e013501ff818a8057c076a063e01f5818f815ac077a066e013501ff8cc89838a02\
+         ";
+
+    /// What browsers ask a stand for today, and a modern proxy answers with.
+    #[test]
+    fn brotli_and_zstd_are_read_and_then_checked() {
+        let coded = |coding: &str| {
+            let mut headers = typed("application/json");
+            headers.push(("content-encoding".into(), coding.into()));
+            headers
+        };
+        let two_frames = [unhex(ZSTD), unhex(ZSTD)].concat();
+        for (coding, sent, times) in [("br", unhex(BROTLI), 1), ("zstd", unhex(ZSTD), 1), ("zstd", two_frames, 2)] {
+            let read = content(&body(&sent), &coded(coding), &mut Vec::new());
+            let text = read.text.unwrap_or_else(|| panic!("{coding}: {:?}", read.comment));
+            assert_eq!(read.comment, None, "{coding}");
+            assert_eq!(text.matches("\"name\":\"user number 11\"").count(), times, "{coding}: {text}");
+            assert_eq!(text.matches("\"token\":\"[redacted]\"").count(), times, "{coding}: {text}");
+
+            // Cut on the way: whatever comes out of it is checked, and says so.
+            for end in (1..sent.len()).step_by(7) {
+                let cut = Captured {
+                    kept: sent[..end].to_vec(),
+                    size: 5_000_000,
+                };
+                let read = content(&cut, &coded(coding), &mut Vec::new());
+                assert!(read.comment.is_some(), "{coding} cut at {end} passes for whole");
+                assert!(!read.text.unwrap_or_default().contains("def"), "{coding} cut at {end}");
+            }
+        }
+        // Applied one over the other: the last one named comes off first.
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&unhex(BROTLI)).unwrap();
+        let read = content(&body(&encoder.finish().unwrap()), &coded("br, gzip"), &mut Vec::new());
+        assert!(read.text.unwrap().contains("user number 11"));
+    }
+
+    #[test]
+    fn a_form_with_files_is_shown_part_by_part() {
+        let read = content(
+            &body(b"--Xy\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nhunter2\r\n--Xy\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHello\r\n--Xy--\r\n"),
+            &typed("multipart/form-data; boundary=Xy"),
+            &mut Vec::new(),
+        );
+        let text = read.text.unwrap();
+        assert!(text.contains("Hello") && text.contains("[redacted]") && !text.contains("hunter2"), "{text}");
     }
 
     #[test]

@@ -32,6 +32,7 @@ mod portable;
 mod ports;
 mod process;
 mod progress;
+mod redact;
 mod registry;
 mod remote;
 mod requests;

@@ -87,7 +87,9 @@ The file is **sanitized** on its way out of the gateway, as Chrome sanitizes its
 - cookies keep their names and lose their values, in `Cookie` and in `Set-Cookie` (whose attributes stay);
 - `Authorization`, and every header, query parameter and JSON or form field whose name has a secret word in it, keeps its name and gets `[redacted]` for a value;
 - a value taken out once is taken out everywhere in the file - a stand that echoes its session cookie in a body, a token one answer hands out and the next request sends under another name;
-- a body the rule cannot read through is left out, with a comment saying why: one compressed with anything but gzip or deflate, a multipart upload, JSON cut off at the 1 MiB limit.
+- a multipart upload is shown part by part: each is checked by the name its form field has, and a binary file is written as its size;
+- JSON cut off at the 1 MiB limit is shown as far as it goes, checked just the same;
+- a body the rule cannot read through is left out, with a comment saying why: one compressed with something other than gzip, deflate, Brotli or Zstandard, or one that says it is JSON or a form and does not read as either.
 
 Read the file before you send it all the same: a secret under an innocent name in a plain-text body is still a secret.
 
@@ -108,5 +110,6 @@ Dev servers take their port in the order they start - Vite hands out 5173, then 
 - **Cookie jar.** Stand cookies never reach the browser; they live in the gateway, in a separate jar per app+server pair. Switching stands swaps jars, so sessions survive switching. The jar is in-memory: restarting the gateway means logging in to the stand again.
 - **Redirects.** Absolute `Location` headers pointing at the stand are rewritten to `localhost`, so the browser never escapes.
 - **TLS.** Connections to the stand honor the server's TLS policy (`--insecure` accepts self-signed certificates). The gateway itself serves plain HTTP on localhost.
+- **Proxies.** A stand elsewhere is reached through the proxy `HTTP_PROXY` or `HTTPS_PROXY` names, unless `NO_PROXY` exempts it. This machine is always dialled directly: a dev server, or a stand on `localhost`.
 - **WebSocket.** Upgrade requests are proxied too: the gateway opens a matching connection to the stand (jar cookies attached, `wss` for https servers, TLS per policy) and pumps frames both ways.
 - **Errors.** If the stand is down you get a plain-text `502` from the gateway saying which stand is unreachable - not a cryptic proxy failure. A stand that takes no connection within 10 seconds is unreachable; one that takes the request and does not begin to answer within 5 minutes gets a `504` (see [when a stand misbehaves](/turnout/concepts/gateway/#when-a-stand-misbehaves)).
