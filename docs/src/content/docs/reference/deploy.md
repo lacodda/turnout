@@ -203,7 +203,7 @@ On a Linux or macOS server the command is started detached instead, with `setsid
 
 turnout waits as long as the command's process is there, however long that is. A run whose process is gone without an exit code - killed by the out-of-memory killer or a reboot, or unable to write its code - ends the wait with an error naming its log, which stays on the server. A run that cannot create its log or its other files in `~/.turnout/runs` does not start at all, and the deploy says so.
 
-The command runs in the account's login shell, in the deploy directory, exactly as before. On a Windows server it still runs attached - see [Windows servers](/turnout/concepts/windows-servers/).
+The command runs in the account's login shell, in the deploy directory, exactly as before. A Windows server does the same its own way, with the files under `%USERPROFILE%\.turnout\runs` - see [Windows servers](/turnout/concepts/windows-servers/#a-restart-that-outlives-the-connection).
 
 ## A build older than its sources
 

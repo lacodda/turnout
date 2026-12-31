@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-10-13
+- Extended by [ADR 0049](0049-a-restart-leaves-the-session-on-windows-too.md): a Windows server does the same
 
 ## Context
 

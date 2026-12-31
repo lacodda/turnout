@@ -93,9 +93,13 @@ A deploy joins commands with `&&` - create the backups directory, *then* pack; c
 
 So every Windows command turnout sends is a self-contained group in parentheses, and the tolerant ones end in `(call )` - which sets the exit code to 0 without leaving - rather than `exit /b 0`. Up to v0.23 they were bare: on a Windows server every backup after the first was skipped, a restore did nothing, and a failed unpack read as success, while every test that compared command strings passed. Since v0.24 the chains run through a real `cmd.exe` in turnout's test suite, and since v0.26 through a real Windows sshd as well - see [How this is proven](#how-this-is-proven).
 
-## A restart runs attached
+## A restart that outlives the connection
 
-On a Linux or macOS server a deploy's restart runs [detached from the SSH connection](/turnout/reference/deploy/#a-restart-that-outlives-the-connection), so a dropped connection does not kill it. On a Windows server it still runs attached: OpenSSH for Windows ends the session's whole job object when the connection closes, and leaving that takes launching the command through WMI - a separate piece of work. Keep a long restart (an image build) off a connection you might lose, or run it with `turnout exec` from a machine that stays connected.
+A deploy's restart runs [apart from the SSH connection](/turnout/reference/deploy/#a-restart-that-outlives-the-connection), as on a Linux server, so a dropped connection does not kill it: turnout dials again and reads on, or says where the output is.
+
+OpenSSH for Windows puts everything a session runs into a job object and ends all of it when the session goes. It lets a process leave the job when it is started so, and that is how turnout starts the restart: as the same account, with the same environment, in the same shell, but outside the session. Its output and exit code go to files under `%USERPROFILE%\.turnout\runs`, which a finished run takes away. The account needs no special rights for it.
+
+Starting a process that way takes Windows PowerShell, which every Windows has except Nano Server. A server where it is missing, or is not allowed to run a script, runs the restart inside the session, as every one did up to v1.9: the line beside the spinner says so, and the connection has to hold until the restart ends. So does a restart command of more than about eight hundred characters - keep one that long in a script on the server.
 
 ## What cmd.exe cannot express
 
@@ -123,6 +127,7 @@ Every push to turnout and every release tag runs it against a real Windows serve
 The run lives a stand's whole life through, and reads every result straight off the server's disk:
 
 - `doctor --server` finds nothing in the way, `exec` gets `cmd.exe` and passes its exit code through;
+- a restart cut off half-way, once by the network and once by the machine that started it, running to its end for an administrator and for an ordinary account;
 - a deploy as one archive into a directory whose path has a space, with the restart run in that directory; `--diff`, hashing the server's files there; a deploy file by file, with `--backup`;
 - `backup`, `restore --list`, a restore of a stand broken by hand, `backup prune`;
 - a deploy that fails its health check and is rolled back; `rollback --to` an earlier deploy, removing the file a later one brought; a deploy into a `--clear`ed directory;

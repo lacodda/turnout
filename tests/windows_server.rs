@@ -390,6 +390,102 @@ fn a_windows_server_lives_through_every_kind_of_deploy() {
     assert_eq!(found.map(|check| check["state"].clone()), Some("warn".into()), "{view:#}");
 }
 
+/// Wait for something another process is to do; how long says what for.
+fn wait_until(what: &str, seconds: u64, done: impl Fn() -> bool) {
+    let started = std::time::Instant::now();
+    while !done() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(seconds),
+            "{what} did not happen in {seconds} s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// A restart is not the connection's: it runs to its end when the connection
+/// goes half-way, whichever side it goes on, and for an ordinary account as
+/// for an administrator.
+///
+/// OpenSSH ends everything a session started when the session goes, and up to
+/// v1.9 the restart was the session's: a laptop closed in the middle of it
+/// left the stand on new files and an old process.
+#[test]
+#[ignore = "needs the Windows server tools/ci/windows-sshd.ps1 stands up"]
+fn a_restart_outlives_the_connection_that_started_it() {
+    let stand = Stand::from_env();
+    // The network goes between turnout and sshd, on cue.
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let tear = runtime.block_on(lacodda_tear::Tear::start(stand.ssh.parse().unwrap())).unwrap();
+    let data = catalog(&stand);
+    let data = data.path();
+    ok(data, &["server", "edit", "win", "--host", &tear.addr().to_string()]);
+    let project = data.join("project");
+    let dist = project.join("dist");
+    build(&dist, FIRST_BUILD);
+    ok(data, &["app", "add", "web", "--path", &project.display().to_string(), "--dist", "dist"]);
+
+    for (credential, account) in [("admin", &stand.admin), ("user", &stand.user)] {
+        add_login(data, credential, account);
+        let home = ok(data, &["exec", "win", "--credential", credential, "--", "echo", "%USERPROFILE%"]);
+        let home = PathBuf::from(home.lines().last().unwrap().trim());
+        let site = home.join("outlives");
+        let runs = home.join(".turnout").join("runs");
+        // Ten seconds, a word before them and a word after.
+        let restart = "echo begun>begun.txt& echo step one& ping -n 11 127.0.0.1 >nul & echo ended>ended.txt& echo step two";
+        ok(data, &["path", "add", credential, "--dir", &site.display().to_string(), "--restart", restart]);
+        let target = format!("web-{credential}");
+        ok(
+            data,
+            &[
+                "target",
+                "add",
+                &target,
+                "--app",
+                "web",
+                "--server",
+                "win",
+                "--credential",
+                credential,
+                "--path",
+                credential,
+            ],
+        );
+        let (begun, ended) = (site.join("begun.txt"), site.join("ended.txt"));
+        let deploy = || {
+            let _ = std::fs::remove_file(&begun);
+            let _ = std::fs::remove_file(&ended);
+            let child = common::turnout_process(data)
+                .args(["deploy", &target, "--no-build"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            wait_until("the restart's start", 60, || begun.exists());
+            child
+        };
+
+        // The network goes for a moment: turnout dials again, reads on, and
+        // the deploy ends as if nothing had been.
+        let child = deploy();
+        assert!(!ended.exists(), "the restart was over before the connection was cut");
+        tear.cut(lacodda_tear::Cut::Now);
+        let output = child.wait_with_output().unwrap();
+        let said = printed(&output);
+        assert!(output.status.success(), "{credential}: {said}");
+        assert!(ended.exists(), "{credential}: turnout did not wait for the restart: {said}");
+        let left: Vec<_> = std::fs::read_dir(&runs).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert!(left.is_empty(), "{credential}: a finished run leaves nothing behind: {left:?}");
+
+        // This side goes for good, as with a closed laptop.
+        let mut child = deploy();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!ended.exists(), "the restart was over before turnout was killed");
+        wait_until(&format!("{credential}: the end of the restart"), 40, || ended.exists());
+    }
+}
+
 /// A group goes to a Windows server as one: the front end that went out is
 /// taken back when the API after it fails its check - through the history
 /// where this machine knows what the stand ran, and from a backup where it

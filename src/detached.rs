@@ -10,16 +10,18 @@
 //! anyway. `setsid` gives the command a session of its own, which the SSH one
 //! ending does not touch.
 //!
-//! So on a POSIX server the command starts detached, writes its output and
-//! then its exit code to files under `~/.turnout/runs`, and turnout reads them
-//! back until the code appears. The connection is only a window onto the run:
-//! when it drops, turnout dials again and reads on; when it cannot, the run
-//! carries on without it and the error says where its output is.
+//! So the command starts detached, writes its output and then its exit code
+//! to files under `~/.turnout/runs`, and turnout reads them back until the
+//! code appears. The connection is only a window onto the run: when it drops,
+//! turnout dials again and reads on; when it cannot, the run carries on
+//! without it and the error says where its output is.
 //!
-//! A Windows server runs the command attached, as before: OpenSSH for Windows
-//! ends the session's whole job object on disconnect, and leaving that takes a
-//! WMI process launch - its own piece of work, for the day a Windows stand
-//! runs something long.
+//! What is here speaks to a POSIX server; the same three commands for a
+//! Windows one are in [`windows`]. A Windows server that will not let a
+//! process leave the session runs the command in it, as every one did up to
+//! v1.9: there the connection still carries the command.
+
+mod windows;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -27,7 +29,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 
 use crate::shell::Dialect;
-use crate::ssh::Session;
+use crate::ssh::{Exited, Session};
 
 /// Where runs keep their output and exit code, under the remote home: the one
 /// directory an account can always write to. The deploy directory may be
@@ -76,8 +78,25 @@ impl Run {
     }
 
     /// The log, as a person types it.
-    fn log(&self) -> String {
-        format!("~/{RUNS}/{}.log", self.id)
+    fn log(&self, dialect: Dialect) -> String {
+        match dialect {
+            Dialect::Posix => format!("~/{RUNS}/{}.log", self.id),
+            Dialect::Windows => windows::log(self),
+        }
+    }
+
+    fn poll(&self, dialect: Dialect, offset: u64) -> String {
+        match dialect {
+            Dialect::Posix => poll_command(self, offset),
+            Dialect::Windows => windows::poll_command(self, offset),
+        }
+    }
+
+    fn forget(&self, dialect: Dialect) -> String {
+        match dialect {
+            Dialect::Posix => forget_command(self),
+            Dialect::Windows => windows::forget_command(self),
+        }
     }
 }
 
@@ -195,6 +214,71 @@ fn read_poll(reply: &[u8]) -> Result<Polled> {
     Ok(Polled { state, output })
 }
 
+/// What became of a launch.
+#[derive(Debug, PartialEq, Eq)]
+enum Launched {
+    /// It runs apart from the connection.
+    Apart,
+    /// This server does not start a process apart from the session, and why.
+    Attached(String),
+}
+
+/// Start `command` apart from the connection, and make sure it did.
+///
+/// A launch that ended with a code of its own is one the server refused; one
+/// that ended any other way went with the connection, and the server is asked
+/// what became of it - over a new one, left in `remote`.
+fn launch<R: Remote>(
+    remote: &mut R,
+    dialect: Dialect,
+    run: &Run,
+    dir: &str,
+    command: &str,
+    reconnect: &mut impl FnMut() -> Result<R>,
+    progress: &mut impl FnMut(&str),
+) -> Result<Launched> {
+    let line = match dialect {
+        Dialect::Posix => launch_command(run, dir, command),
+        Dialect::Windows => match windows::launch_command(run, &dialect.run_in(dir, command)) {
+            Some(line) => line,
+            None => return Ok(Launched::Attached("it is too long to be handed over".into())),
+        },
+    };
+    let lost = match remote.exec_bytes(&line) {
+        Ok(reply) => {
+            let reply = String::from_utf8_lossy(&reply);
+            let reply = reply.trim();
+            return match (reply.contains("launched"), reply.strip_prefix("attached ")) {
+                (true, _) => Ok(Launched::Apart),
+                (false, Some(why)) => Ok(Launched::Attached(why.to_string())),
+                (false, None) => bail!("`{command}` did not start on the server: {}", reply.strip_prefix("refused ").unwrap_or(reply)),
+            };
+        }
+        // No PowerShell there, or one that is not let run a script.
+        Err(err) if dialect == Dialect::Windows && err.is::<Exited>() => return Ok(Launched::Attached(format!("{err:#}"))),
+        Err(err) => match err.downcast_ref::<Exited>() {
+            Some(exited) => bail!("`{command}` did not start on the server: {}", exited.said()),
+            None => err,
+        },
+    };
+    // The connection went while the launch ran: the command may well have
+    // started - the launch's own answer is what got lost. The server says
+    // which, and a run that started is followed like any other; starting it a
+    // second time would run a restart twice.
+    progress("the connection dropped as the command started - dialling again");
+    *remote = redial(reconnect).map_err(|_| {
+        anyhow::anyhow!(
+            "the connection dropped while `{command}` was being started ({lost:#}), and it could not be opened again.\n\
+             Whether it started is not known; if it did, it keeps running, and its output is in {}",
+            run.log(dialect)
+        )
+    })?;
+    match read_poll(&remote.exec_bytes(&run.poll(dialect, 0))?)?.state {
+        State::Absent => bail!("`{command}` did not start on the server: the connection dropped before it did ({lost:#})"),
+        _ => Ok(Launched::Apart),
+    }
+}
+
 /// The last line with anything on it, cut to fit beside a spinner.
 fn last_line(output: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(output);
@@ -226,39 +310,16 @@ pub fn run<R: Remote>(
     mut reconnect: impl FnMut() -> Result<R>,
     mut progress: impl FnMut(&str),
 ) -> Result<String> {
-    if dialect == Dialect::Windows {
+    let run = Run::new();
+    if let Launched::Attached(why) = launch(remote, dialect, &run, dir, command, &mut reconnect, &mut progress)? {
+        progress(&format!("running in this connection, which has to hold until it ends: {why}"));
         let stdout = remote.exec_bytes(&dialect.run_in(dir, command))?;
         return Ok(String::from_utf8_lossy(&stdout).into_owned());
-    }
-    let run = Run::new();
-    let launched = match remote.exec_bytes(&launch_command(&run, dir, command)) {
-        Ok(launched) => launched,
-        // The connection went while the launch ran: the command may well have
-        // started - the launch's own answer is what got lost. The server
-        // says which, and a run that started is followed like any other;
-        // starting it a second time would run a restart twice.
-        Err(lost) => {
-            progress("the connection dropped as the command started - dialling again");
-            *remote = redial(&mut reconnect).map_err(|_| {
-                anyhow::anyhow!(
-                    "the connection dropped while `{command}` was being started ({lost:#}), and it could not be opened again.\n\
-                     Whether it started is not known; if it did, it keeps running, and its output is in {}",
-                    run.log()
-                )
-            })?;
-            match read_poll(&remote.exec_bytes(&poll_command(&run, 0))?)?.state {
-                State::Absent => bail!("`{command}` did not start on the server: the connection dropped before it did ({lost:#})"),
-                _ => b"launched\n".to_vec(),
-            }
-        }
-    };
-    if !String::from_utf8_lossy(&launched).contains("launched") {
-        bail!("`{command}` did not start on the server: {}", String::from_utf8_lossy(&launched).trim());
     }
     let mut output = Vec::new();
     let mut pause = Duration::from_millis(100);
     loop {
-        let reply = match remote.exec_bytes(&poll_command(&run, output.len() as u64)) {
+        let reply = match remote.exec_bytes(&run.poll(dialect, output.len() as u64)) {
             Ok(reply) => reply,
             Err(lost) => {
                 progress("the connection dropped - dialling again; the command runs on");
@@ -266,7 +327,7 @@ pub fn run<R: Remote>(
                     anyhow::anyhow!(
                         "the connection dropped while `{command}` ran ({lost:#}), and it could not be opened again.\n\
                          The command keeps running on the server; its output is in {}",
-                        run.log()
+                        run.log(dialect)
                     )
                 })?;
                 continue;
@@ -283,7 +344,7 @@ pub fn run<R: Remote>(
             State::Exited(code) => {
                 // Best-effort: the result is in hand, and three stray files in
                 // a dot directory are not worth failing a deploy over.
-                let _ = remote.exec_bytes(&forget_command(&run));
+                let _ = remote.exec_bytes(&run.forget(dialect));
                 let text = String::from_utf8_lossy(&output).into_owned();
                 if code != 0 {
                     bail!("`{command}` exited with {code}: {}", text.trim());
@@ -294,12 +355,15 @@ pub fn run<R: Remote>(
             State::Gone | State::Absent => bail!(
                 "`{command}` ended on the server without an exit code - it was killed, or could not write its code; \
                  what it printed is in {}",
-                run.log()
+                run.log(dialect)
             ),
             State::Running => {}
         }
         std::thread::sleep(pause);
-        pause = (pause * 2).min(Duration::from_secs(1));
+        // A Windows server waits for news itself, inside the poll.
+        if dialect == Dialect::Posix {
+            pause = (pause * 2).min(Duration::from_secs(1));
+        }
     }
 }
 
@@ -517,18 +581,35 @@ mod tests {
         assert_eq!(last_line(&[b'x'; 200]).map(|line| line.chars().count()), Some(60));
     }
 
-    /// A session that fails the first `drops` polls, as a connection does
-    /// when the network goes.
-    #[cfg(unix)]
+    /// The dialect of the shell a [`Stand`] runs commands in: this machine's.
+    const HERE: Dialect = if cfg!(windows) { Dialect::Windows } else { Dialect::Posix };
+
+    /// The command for the shell of this machine.
+    fn here<'a>(posix: &'a str, windows: &'a str) -> &'a str {
+        if cfg!(windows) { windows } else { posix }
+    }
+
+    /// A session whose first `drops` commands after the launch fail, as they
+    /// do when the network goes.
     struct Flaky {
         session: Session,
+        launched: Cell<bool>,
         drops: Cell<u32>,
     }
 
-    #[cfg(unix)]
+    impl Flaky {
+        fn new(session: Session, drops: u32) -> Self {
+            Self {
+                session,
+                launched: Cell::new(false),
+                drops: Cell::new(drops),
+            }
+        }
+    }
+
     impl Remote for Flaky {
         fn exec_bytes(&self, command: &str) -> Result<Vec<u8>> {
-            if command.contains("tail -c") && self.drops.get() > 0 {
+            if self.launched.replace(true) && self.drops.get() > 0 {
                 self.drops.set(self.drops.get() - 1);
                 bail!("connection reset by peer");
             }
@@ -539,28 +620,21 @@ mod tests {
     /// The point of the module: the command finishes on the server whatever
     /// happens to the connection that started it, and its output and code
     /// come back through the next one.
-    #[cfg(unix)]
     #[test]
     fn a_run_survives_the_connection_that_started_it() {
         let stand = crate::ssh::tests::Stand::spawn_shell();
         let dir = tempfile::tempdir().unwrap();
-        let mut remote = Flaky {
-            session: stand.session(),
-            drops: Cell::new(2),
-        };
+        let mut remote = Flaky::new(stand.session(), 2);
         let redials = Cell::new(0);
         let mut lines = Vec::new();
         let output = run(
             &mut remote,
-            Dialect::Posix,
+            HERE,
             &dir.path().display().to_string(),
-            "sleep 1; pwd; echo done > marker",
+            here("sleep 1; pwd; echo done > marker", "ping -n 2 127.0.0.1 >nul & cd & echo done>marker"),
             || {
                 redials.set(redials.get() + 1);
-                Ok(Flaky {
-                    session: stand.session(),
-                    drops: Cell::new(0),
-                })
+                Ok(Flaky::new(stand.session(), 0))
             },
             |line| lines.push(line.to_string()),
         )
@@ -574,7 +648,6 @@ mod tests {
 
     /// A failing command fails the run with its own words and code, the way a
     /// plain exec did.
-    #[cfg(unix)]
     #[test]
     fn a_failing_command_reports_its_code_and_output() {
         let stand = crate::ssh::tests::Stand::spawn_shell();
@@ -582,9 +655,9 @@ mod tests {
         let mut session = stand.session();
         let err = run(
             &mut session,
-            Dialect::Posix,
+            HERE,
             &dir.path().display().to_string(),
-            "echo the image did not build; exit 3",
+            here("echo the image did not build; exit 3", "echo the image did not build& exit 3"),
             || Ok(stand.session()),
             |_| {},
         )
@@ -597,7 +670,6 @@ mod tests {
     /// A run whose process is killed before it can write its code - here the
     /// command kills the shell that would have written it - ends the wait.
     /// Up to v0.26 this deploy waited for ever.
-    #[cfg(unix)]
     #[test]
     fn a_killed_run_ends_the_wait_in_a_real_shell() {
         let stand = crate::ssh::tests::Stand::spawn_shell();
@@ -605,9 +677,14 @@ mod tests {
         let mut session = stand.session();
         let err = run(
             &mut session,
-            Dialect::Posix,
+            HERE,
             &dir.path().display().to_string(),
-            "echo about to go; kill -9 $PPID",
+            // The launch keeps the number a moment after the start: the kill
+            // that reads it comes a second later.
+            here(
+                "echo about to go; kill -9 $PPID",
+                r#"echo about to go& ping -n 2 127.0.0.1 >nul & for /f "usebackq" %i in ("%TURNOUT_RUN%.pid") do @taskkill /f /pid %i"#,
+            ),
             || Ok(stand.session()),
             |_| {},
         )
@@ -620,7 +697,7 @@ mod tests {
             .map(|entry| entry.unwrap().path())
             .find(|path| path.extension().is_some_and(|ext| ext == "log"))
             .expect("the log stays");
-        assert!(std::fs::read_to_string(log).unwrap().contains("about to go"));
+        assert!(String::from_utf8_lossy(&std::fs::read(log).unwrap()).contains("about to go"));
     }
 
     /// A run that cannot create its log does not start, and the launch says
@@ -656,25 +733,144 @@ mod tests {
 
     /// With no way back to the server, the error says the command is still
     /// running and where its output goes - not that it failed.
-    #[cfg(unix)]
     #[test]
     fn a_connection_that_cannot_be_reopened_says_where_the_output_is() {
         let stand = crate::ssh::tests::Stand::spawn_shell();
         let dir = tempfile::tempdir().unwrap();
-        let mut remote = Flaky {
-            session: stand.session(),
-            drops: Cell::new(1),
-        };
+        let mut remote = Flaky::new(stand.session(), 1);
         let err = run(
             &mut remote,
-            Dialect::Posix,
+            HERE,
             &dir.path().display().to_string(),
-            "sleep 2; echo late > marker",
+            here("sleep 2; echo late > marker", "ping -n 3 127.0.0.1 >nul & echo late>marker"),
             || -> Result<Flaky> { bail!("no route to host") },
             |_| {},
         );
         let err = format!("{:#}", err.unwrap_err());
         assert!(err.contains("keeps running on the server"), "{err}");
-        assert!(err.contains("~/.turnout/runs/"), "{err}");
+        assert!(err.contains(here("~/.turnout/runs/", r"%USERPROFILE%\.turnout\runs\")), "{err}");
+        // And so it does.
+        let marker = dir.path().join("marker");
+        let started = Instant::now();
+        while !marker.exists() && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(marker.exists(), "the command did not run on without its connection");
+    }
+
+    /// On Windows the command goes through one more `cmd.exe` than it did in
+    /// the session, and has to say the same in the end - with everything in it
+    /// that `cmd.exe` reads as its own.
+    #[cfg(windows)]
+    #[test]
+    fn what_a_command_says_apart_is_what_it_says_in_the_session() {
+        let stand = crate::ssh::tests::Stand::spawn_shell();
+        let dir = tempfile::tempdir().unwrap();
+        let site = dir.path().join("my site & co (1)");
+        std::fs::create_dir(&site).unwrap();
+        let site = site.display().to_string();
+        let mut session = stand.session();
+        for command in [
+            r#"echo "a & b" ^& (c) ^| d ^> e %OS% !x! 100^% "%%""#,
+            r#"(echo one) & if exist nothing (echo two) else echo "three " & cd"#,
+            "echo caf\u{e9} \u{43f}",
+            r#"set "X=1 2" & call echo [%X%] & for %i in (a b) do @echo %i"#,
+        ] {
+            let attached = session.exec_bytes(&Dialect::Windows.run_in(&site, command)).unwrap();
+            let apart = run(&mut session, Dialect::Windows, &site, command, || Ok(stand.session()), |_| {}).unwrap();
+            assert_eq!(apart, String::from_utf8_lossy(&attached), "{command}");
+        }
+    }
+
+    /// A server that does not let the command leave the session - or has no
+    /// PowerShell to ask - runs it in the session, as every Windows one did up
+    /// to v1.9, and the person hears that the connection has to hold.
+    #[test]
+    fn a_server_that_keeps_its_processes_runs_the_command_in_the_session() {
+        struct Keeping(bool, std::cell::RefCell<Vec<String>>);
+        impl Remote for Keeping {
+            fn exec_bytes(&self, command: &str) -> Result<Vec<u8>> {
+                self.1.borrow_mut().push(command.to_string());
+                match (command.starts_with("powershell"), self.0) {
+                    (true, true) => Ok(b"attached Access is denied\n".to_vec()),
+                    (true, false) => Err(Exited::new(command, 1, "'powershell' is not recognized").into()),
+                    (false, _) => Ok(b"restarted\r\n".to_vec()),
+                }
+            }
+        }
+        for asked in [true, false] {
+            let mut remote = Keeping(asked, Default::default());
+            let mut heard = Vec::new();
+            let output = run(
+                &mut remote,
+                Dialect::Windows,
+                "C:\\site",
+                "iisreset",
+                || bail!("the connection holds"),
+                |line| heard.push(line.to_string()),
+            )
+            .unwrap();
+            assert_eq!(output, "restarted\r\n");
+            let sent = remote.1.borrow();
+            assert_eq!(sent.len(), 2, "{sent:?}");
+            assert_eq!(sent[1], "cd /d \"C:\\site\" && iisreset");
+            let why = if asked { "Access is denied" } else { "'powershell' is not recognized" };
+            assert!(heard.len() == 1 && heard[0].contains("has to hold") && heard[0].contains(why), "{heard:?}");
+        }
+        // One too long to be handed over never asks.
+        let mut remote = Keeping(true, Default::default());
+        run(
+            &mut remote,
+            Dialect::Windows,
+            "C:\\site",
+            &"x".repeat(3000),
+            || bail!("the connection holds"),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(remote.1.borrow().len(), 1);
+    }
+
+    /// The server's refusal is its answer: nothing is dialled again over it.
+    #[test]
+    fn a_refused_launch_is_not_a_dropped_connection() {
+        struct Refusing;
+        impl Remote for Refusing {
+            fn exec_bytes(&self, command: &str) -> Result<Vec<u8>> {
+                Err(Exited::new(command, 1, "sh: 1: cd: can't cd to /srv/gone").into())
+            }
+        }
+        let err = run(
+            &mut Refusing,
+            Dialect::Posix,
+            "/srv/gone",
+            "make",
+            || bail!("nothing to dial again for"),
+            |_| {},
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(err, "`make` did not start on the server: sh: 1: cd: can't cd to /srv/gone");
+    }
+
+    /// A server that cannot keep the log starts nothing, and says why.
+    #[test]
+    fn a_home_that_cannot_keep_a_log_starts_nothing() {
+        let stand = crate::ssh::tests::Stand::spawn_shell();
+        std::fs::write(stand.home().join(".turnout"), "in the way").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = stand.session();
+        let err = run(
+            &mut session,
+            HERE,
+            &dir.path().display().to_string(),
+            "echo ran>marker",
+            || Ok(stand.session()),
+            |line| panic!("{line}"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("did not start on the server"), "{err}");
+        assert!(!dir.path().join("marker").exists(), "nothing ran");
     }
 }

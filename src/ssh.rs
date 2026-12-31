@@ -706,10 +706,52 @@ async fn exec(handle: &Handle<HostKeyCheck>, command: &str) -> Result<Vec<u8>> {
         bail!("remote command '{command}' ended without an exit status - the connection likely dropped{detail}");
     };
     if code != 0 {
-        bail!("remote command '{command}' exited with {code}: {}", String::from_utf8_lossy(&stderr).trim());
+        return Err(Exited {
+            command: command.to_string(),
+            code,
+            stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
+        }
+        .into());
     }
     Ok(stdout)
 }
+
+/// A remote command that ran and ended with a code other than zero - as
+/// opposed to one that went with its connection, which ended with none.
+#[derive(Debug)]
+pub struct Exited {
+    command: String,
+    code: u32,
+    stderr: String,
+}
+
+impl Exited {
+    #[cfg(test)]
+    pub fn new(command: &str, code: u32, stderr: &str) -> Self {
+        Self {
+            command: command.to_string(),
+            code,
+            stderr: stderr.to_string(),
+        }
+    }
+
+    /// What the command said, or its code when it said nothing.
+    pub fn said(&self) -> String {
+        if self.stderr.is_empty() {
+            format!("exited with {}", self.code)
+        } else {
+            self.stderr.clone()
+        }
+    }
+}
+
+impl std::fmt::Display for Exited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "remote command '{}' exited with {}: {}", self.command, self.code, self.stderr)
+    }
+}
+
+impl std::error::Error for Exited {}
 
 /// Run a command over a fresh channel, copying stdout and stderr through as
 /// they arrive, and return the exit status.
@@ -987,7 +1029,6 @@ pub(crate) mod tests {
 
         /// The home directory of the account the stand signs in, for a stand
         /// that runs a real shell. Only the POSIX side keeps anything there.
-        #[cfg(unix)]
         pub(crate) fn home(&self) -> &std::path::Path {
             self.root.path()
         }
@@ -1148,7 +1189,11 @@ pub(crate) mod tests {
                 };
                 // The stand's scratch directory is the account's home, so what a
                 // command keeps under `~` stays out of the developer's own.
-                let output = shell.env("HOME", &self.root).stdin(std::process::Stdio::null()).output()?;
+                let output = shell
+                    .env("HOME", &self.root)
+                    .env("USERPROFILE", &self.root)
+                    .stdin(std::process::Stdio::null())
+                    .output()?;
                 session.data(channel, output.stdout)?;
                 if !output.stderr.is_empty() {
                     session.extended_data(channel, 1, output.stderr)?;
