@@ -4,6 +4,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use jiff::tz::TimeZone;
 
 use crate::cli::{Format, GatewayCommand};
 use crate::model::Gateway;
@@ -64,6 +65,7 @@ fn requests(filter: Filter, follow: bool, lines: Option<usize>, har: Option<&Pat
             + " -> ".len()
             + widest(servers.iter().map(|server| server.name.chars().count()).collect()),
         day: None,
+        zone: TimeZone::system(),
     };
     let mut stdout = std::io::stdout().lock();
     for line in &lines {
@@ -100,6 +102,7 @@ fn listing(views: &[RequestView], filter: &Filter) -> String {
     let mut printer = Printer {
         route_width: views.iter().map(|view| route(view).chars().count()).max().unwrap_or(0),
         day: None,
+        zone: TimeZone::system(),
     };
     views.iter().flat_map(|view| printer.lines(view)).collect::<Vec<_>>().join(
         "
@@ -117,19 +120,35 @@ fn route(view: &RequestView) -> String {
 
 /// Writes request lines one after another: a date line when the day
 /// changes, the route padded to the widest seen so far.
-#[derive(Default)]
+///
+/// The hour is the one on this machine's clock: the listing is read next to
+/// the browser that made the requests. `--json` and the HAR stay in UTC.
 struct Printer {
     route_width: usize,
+    /// The date line last written, the zone's offset with it: on the night the
+    /// clocks go back one hour comes twice, and a new line tells them apart.
     day: Option<String>,
+    zone: TimeZone,
 }
 
 impl Printer {
+    /// A view's moment as `2026-11-28 (UTC-03:00)` and `10:00:03`.
+    fn day_and_time(&self, at: &str) -> (String, String) {
+        match at.parse::<jiff::Timestamp>() {
+            Ok(at) => {
+                let here = at.to_zoned_datetime(self.zone.clone());
+                (here.strftime("%Y-%m-%d (UTC%:z)").to_string(), here.strftime("%H:%M:%S").to_string())
+            }
+            Err(_) => (String::new(), at.to_string()),
+        }
+    }
+
     fn lines(&mut self, view: &RequestView) -> Vec<String> {
         let mut out = Vec::new();
-        let (day, time) = (view.at.get(..10).unwrap_or_default(), view.at.get(11..19).unwrap_or_default());
-        if self.day.as_deref() != Some(day) {
-            out.push(style::dim(&format!("{day} (UTC)")));
-            self.day = Some(day.to_string());
+        let (day, time) = self.day_and_time(&view.at);
+        if self.day.as_ref() != Some(&day) {
+            out.push(style::dim(&day));
+            self.day = Some(day);
         }
         let route = route(view);
         self.route_width = self.route_width.max(route.chars().count());
@@ -370,4 +389,64 @@ pub fn probe(gateway: &Gateway) -> bool {
 fn port_answers(port: u16) -> bool {
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     std::net::TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(moment: &str) -> RequestView {
+        RequestView {
+            at: moment.to_string(),
+            app: "web".to_string(),
+            server: Some("staging".to_string()),
+            kind: "http",
+            method: "GET".to_string(),
+            path: "/".to_string(),
+            status: Some(200),
+            error: None,
+            failed: false,
+            took_ms: 1,
+            total_ms: 1,
+            sent: 0,
+            received: 0,
+            aborted: false,
+        }
+    }
+
+    fn printed(zone: &str, moments: &[&str]) -> Vec<String> {
+        let mut printer = Printer {
+            route_width: 0,
+            day: None,
+            zone: TimeZone::get(zone).unwrap(),
+        };
+        moments
+            .iter()
+            .flat_map(|moment| printer.lines(&at(moment)))
+            .map(|line| crate::job::strip_ansi(&line))
+            .map(|line| match line.strip_prefix("  ") {
+                Some(request) => request[..8].to_string(),
+                None => line,
+            })
+            .collect()
+    }
+
+    /// The hour is the one on the clock here, and so is the day it falls on.
+    #[test]
+    fn a_request_is_listed_by_the_clock_here() {
+        assert_eq!(
+            printed("Asia/Tokyo", &["2026-11-28T14:59:59.250Z", "2026-11-28T15:00:00.000Z"]),
+            ["2026-11-28 (UTC+09:00)", "23:59:59", "2026-11-29 (UTC+09:00)", "00:00:00"]
+        );
+        assert_eq!(printed("UTC", &["2026-11-28T10:00:03.000Z"]), ["2026-11-28 (UTC+00:00)", "10:00:03"]);
+    }
+
+    /// On the night the clocks go back one hour comes twice.
+    #[test]
+    fn an_hour_that_comes_twice_is_told_apart() {
+        assert_eq!(
+            printed("Europe/Berlin", &["2026-10-25T00:30:00.000Z", "2026-10-25T01:30:00.000Z"]),
+            ["2026-10-25 (UTC+02:00)", "02:30:00", "2026-10-25 (UTC+01:00)", "02:30:00"]
+        );
+    }
 }

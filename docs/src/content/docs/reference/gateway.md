@@ -54,12 +54,14 @@ turnout gateway requests web --failed --har bug.har
 Every request the gateway carries to a stand leaves a line in its request log: when it came, the app and the stand it went to, the method and the path, what the stand answered - or why it did not - how long the answer took and how big it was. A WebSocket is one line, written when it closes, with what it carried each way.
 
 ```text
-2026-11-28 (UTC)
+2026-11-28 (UTC-05:00)
   10:00:03  web -> staging  200  GET     /api/users?page=2  34 ms · 1.20 KiB
   10:00:04  web -> staging  500  POST    /api/orders  120 ms · 87 B
   10:00:09  web -> staging  101  WS      /ws/notifications  4m 12s · 18.04 KiB
   10:00:11  web -> gone     ---  GET     /api/profile  2 ms  stand 'gone' is unreachable: error sending request: client error (Connect): tcp connect error
 ```
+
+The hours are the ones on this machine's clock, to be read beside the browser that made the requests; the line above them says the day and the offset. `--json`, the HAR and [`turnout report`](/turnout/reference/report/) keep to UTC, for whoever reads them elsewhere.
 
 | Flag | Short | Description |
 | --- | --- | --- |

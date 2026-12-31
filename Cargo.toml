@@ -58,6 +58,10 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 hmac = "0.13"
 # Rides along with cliclack anyway; used directly only for HumanBytes formatting.
 indicatif = "0.18.6"
+# The hour as it is here, for the request listing: zones and their rules from
+# the system, or from the crate on Windows, which has no zoneinfo to read.
+# Rides along with russh-sftp anyway.
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
 keyring = { version = "4", features = ["v1"] }
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
