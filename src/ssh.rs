@@ -974,7 +974,7 @@ pub(crate) mod tests {
         /// Windows, `sh -c` elsewhere, the shells sshd hands a command to on
         /// either - with their real output and exit codes.
         pub(crate) fn spawn_shell() -> Self {
-            Self::spawn_full(true, None, Shell::Machine)
+            Self::spawn_full(true, None, Answers::Machine)
         }
 
         /// A stand for each shell sshd hands a command to on this system: the
@@ -984,7 +984,7 @@ pub(crate) mod tests {
         pub(crate) fn every_shell() -> Vec<Self> {
             let mut stands = vec![Self::spawn_shell()];
             if cfg!(windows) {
-                stands.push(Self::spawn_full(true, None, Shell::PowerShell));
+                stands.push(Self::spawn_full(true, None, Answers::PowerShell));
             }
             stands
         }
@@ -1019,14 +1019,14 @@ pub(crate) mod tests {
         /// key it does not have is refused the way a server refuses a key
         /// that is not on it yet.
         fn spawn_authorizing(authorized: russh::keys::PublicKey) -> Self {
-            Self::spawn_full(false, Some(authorized), Shell::None)
+            Self::spawn_full(false, Some(authorized), Answers::ByItself)
         }
 
         fn spawn_with(passwords_accepted: bool) -> Self {
-            Self::spawn_full(passwords_accepted, None, Shell::None)
+            Self::spawn_full(passwords_accepted, None, Answers::ByItself)
         }
 
-        fn spawn_full(passwords_accepted: bool, authorized: Option<russh::keys::PublicKey>, real_shell: Shell) -> Self {
+        fn spawn_full(passwords_accepted: bool, authorized: Option<russh::keys::PublicKey>, answers: Answers) -> Self {
             let root = tempfile::tempdir().expect("a scratch directory for the SFTP root");
             let subsystem_opens = Arc::new(AtomicUsize::new(0));
             let served_root = root.path().to_path_buf();
@@ -1067,7 +1067,7 @@ pub(crate) mod tests {
                         forwarding: served_forwarding,
                         passwords_accepted,
                         authorized,
-                        real_shell,
+                        answers,
                     };
                     let _ = server::Server::run_on_socket(&mut factory, config, &socket).await;
                 });
@@ -1079,7 +1079,7 @@ pub(crate) mod tests {
                 subsystem_opens,
                 write_limit,
                 forwarding,
-                powershell: real_shell == Shell::PowerShell,
+                powershell: answers == Answers::PowerShell,
             }
         }
 
@@ -1139,11 +1139,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// What a stand does with the commands it is sent.
+    /// How a stand answers the commands it is sent.
     #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Shell {
-        /// Answers a few words of its own.
-        None,
+    enum Answers {
+        /// Knows a few words of its own.
+        ByItself,
         /// Runs them in `cmd /C` or `sh -c`.
         Machine,
         /// Runs them in Windows PowerShell.
@@ -1159,7 +1159,7 @@ pub(crate) mod tests {
         passwords_accepted: bool,
         /// When set, the only public key this stand accepts.
         authorized: Option<russh::keys::PublicKey>,
-        real_shell: Shell,
+        answers: Answers,
     }
 
     impl server::Server for Factory {
@@ -1174,7 +1174,7 @@ pub(crate) mod tests {
                 channels: HashMap::new(),
                 passwords_accepted: self.passwords_accepted,
                 authorized: self.authorized.clone(),
-                real_shell: self.real_shell,
+                answers: self.answers,
             }
         }
     }
@@ -1187,7 +1187,7 @@ pub(crate) mod tests {
         channels: HashMap<ChannelId, ServerChannel<ServerMsg>>,
         passwords_accepted: bool,
         authorized: Option<russh::keys::PublicKey>,
-        real_shell: Shell,
+        answers: Answers,
     }
 
     fn rejected() -> AuthAnswer {
@@ -1251,13 +1251,13 @@ pub(crate) mod tests {
         async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut ServerSession) -> Result<(), Self::Error> {
             let command = String::from_utf8_lossy(data).into_owned();
             session.channel_success(channel)?;
-            if self.real_shell != Shell::None {
+            if self.answers != Answers::ByItself {
                 #[cfg(windows)]
                 let mut shell = {
                     // `raw_arg`: cmd reads its command line itself, and the
                     // quoting std would add around it is not what sshd sends.
-                    let (program, line) = match self.real_shell {
-                        Shell::PowerShell => (
+                    let (program, line) = match self.answers {
+                        Answers::PowerShell => (
                             "powershell",
                             format!("-NoProfile -c \"echo 'Welcome to this server'; {}\"", command.replace('"', "\\\"")),
                         ),
@@ -1349,7 +1349,7 @@ pub(crate) mod tests {
             let handler = TestSftp {
                 root: self.root.clone(),
                 files: HashMap::new(),
-                real_paths: self.real_shell != Shell::None,
+                real_paths: self.answers != Answers::ByItself,
                 write_limit: self.write_limit.clone(),
             };
             tokio::spawn(async move {
