@@ -530,10 +530,7 @@ fn a_restart_outlives_the_connection_that_started_it() {
         let said = printed(&output);
         assert!(output.status.success(), "{credential}: {said}");
         assert!(ended.exists(), "{credential}: turnout did not wait for the restart: {said}");
-        let left: Vec<String> = names()
-            .into_iter()
-            .filter(|name| name.contains(&ours) && !before.contains(name))
-            .collect();
+        let left: Vec<String> = names().into_iter().filter(|name| name.contains(&ours) && !before.contains(name)).collect();
         assert!(left.is_empty(), "{credential}: a finished run leaves nothing behind: {left:?}");
 
         // This side goes for good, as with a closed laptop.
