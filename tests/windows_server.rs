@@ -508,6 +508,16 @@ fn a_restart_outlives_the_connection_that_started_it() {
             child
         };
 
+        // What an earlier pass left when its turnout was killed below: Windows
+        // gives the number of a process away again, so a name with this one's
+        // in it can be older than this test.
+        let names = || -> Vec<String> {
+            std::fs::read_dir(&runs)
+                .map(|entries| entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default()
+        };
+        let before = names();
+
         // The network goes for a moment: turnout dials again, reads on, and
         // the deploy ends as if nothing had been.
         let child = deploy();
@@ -520,10 +530,9 @@ fn a_restart_outlives_the_connection_that_started_it() {
         let said = printed(&output);
         assert!(output.status.success(), "{credential}: {said}");
         assert!(ended.exists(), "{credential}: turnout did not wait for the restart: {said}");
-        let left: Vec<String> = std::fs::read_dir(&runs)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.contains(&ours))
+        let left: Vec<String> = names()
+            .into_iter()
+            .filter(|name| name.contains(&ours) && !before.contains(name))
             .collect();
         assert!(left.is_empty(), "{credential}: a finished run leaves nothing behind: {left:?}");
 
