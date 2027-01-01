@@ -1,24 +1,181 @@
-//! `--with`: variables for one run, taken from another store.
+//! Variables taken from another store: `--with` for one run, and a variable
+//! of an app that `turnout env set --from` left there for good.
 //!
 //! `turnout env` keeps what an app needs on a stand. Some secrets are not the
 //! app's to keep - a personal token, a key shared across projects - and live
 //! in a password manager already. `--with sefy:NAME` takes them from there
-//! for the one run, and nothing is copied into turnout's keyring.
+//! for the one run, and nothing is copied into turnout's keyring. A variable
+//! set `--from sefy:NAME` is that reference and nothing else: its value is
+//! taken from there every time a command needs it ([`fetch_named`]).
 //!
 //! The only source is [sefy](https://github.com/lacodda/sefy), read through
-//! its own command line (`sefy get NAME --stdout`): sefy unlocks its vault
+//! its own command line (`sefy get`, `sefy run`): sefy unlocks its vault
 //! the way it always does - its agent, or a question on the terminal - and
 //! knows nothing of turnout. The `sefy:` in front names the source, so that
 //! another one would be another word and not another flag.
 
 use std::process::{Command, Stdio};
 
-use anyhow::{Result, bail};
+use std::collections::BTreeMap;
+
+use anyhow::{Context, Result, bail};
 
 use crate::envset;
 
 /// Names the sefy program when it is not on the PATH.
 pub const SEFY_ENV: &str = "TURNOUT_SEFY";
+
+/// The sefy program to run.
+fn program() -> String {
+    std::env::var(SEFY_ENV)
+        .ok()
+        .filter(|path| !path.trim().is_empty())
+        .unwrap_or_else(|| "sefy".to_string())
+}
+
+/// Whether there is a sefy to ask, without asking it for anything.
+pub fn is_there() -> bool {
+    Command::new(program())
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+}
+
+/// Why sefy could not be started, for `what` that needs it.
+fn not_started(err: std::io::Error, what: &str) -> anyhow::Error {
+    let program = program();
+    match err.kind() {
+        std::io::ErrorKind::NotFound => anyhow::anyhow!(
+            "{what} needs sefy, and there is no `{program}` to run - install it (https://github.com/lacodda/sefy), or name the program in {SEFY_ENV}"
+        ),
+        _ => anyhow::Error::new(err).context(format!("cannot run `{program}`")),
+    }
+}
+
+/// Where a value lives in sefy: `sefy:NAME`, or `sefy:NAME#FIELD`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    /// The record, as sefy finds it: an id, a title, or text to search for.
+    reference: String,
+    /// A field other than the record's own secret.
+    field: Option<String>,
+}
+
+impl Source {
+    /// `None` for anything that is not a place in sefy.
+    pub fn parse(text: &str) -> Option<Self> {
+        let record = text.strip_prefix("sefy:")?;
+        let (reference, field) = match record.rsplit_once('#') {
+            Some((reference, field)) if !field.is_empty() => (reference, Some(field)),
+            _ => (record, None),
+        };
+        (!reference.trim().is_empty()).then(|| Self {
+            reference: reference.to_string(),
+            field: field.map(str::to_string),
+        })
+    }
+
+    /// The place as `sefy run --env NAME=...` takes it.
+    fn place(&self) -> String {
+        match &self.field {
+            Some(field) => format!("{}#{field}", self.reference),
+            None => self.reference.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "sefy:{}", self.place())
+    }
+}
+
+/// Whether sefy may ask for its master password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asking {
+    /// In this terminal, when its vault is locked.
+    Here,
+    /// Not at all: a check nobody is expected to answer.
+    Never,
+}
+
+/// Values already taken by this process, by their place: a deploy needs its
+/// variables for the build and for the file on the stand, and a person types
+/// the master password once.
+static TAKEN: std::sync::Mutex<BTreeMap<String, String>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Take the values of `wanted` from sefy, each by its variable's name, in the
+/// order given.
+///
+/// All of them in one go: `sefy run` opens the vault once, settles every
+/// reference before it starts anything, and hands the values to one process -
+/// this same program, which prints them into our pipe ([`hand_over`]). A
+/// `sefy get` for each would ask for the master password as many times.
+pub fn fetch_named(wanted: &[(String, Source)], asking: Asking) -> Result<Vec<(String, String)>> {
+    let taken = || TAKEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let missing: Vec<&(String, Source)> = {
+        let taken = taken();
+        wanted.iter().filter(|(_, source)| !taken.contains_key(&source.to_string())).collect()
+    };
+    if !missing.is_empty() {
+        let asked = || missing.iter().map(|(name, source)| format!("{name} ({source})")).collect::<Vec<_>>().join(", ");
+        let mut command = Command::new(program());
+        command.arg("run");
+        for (name, source) in &missing {
+            command.arg("--env").arg(format!("{name}={}", source.place()));
+        }
+        let ourselves = std::env::current_exe().context("cannot tell which program this is")?;
+        command.arg("--").arg(ourselves).arg(HAND_OVER);
+        command.args(missing.iter().map(|(name, _)| name));
+        command.stdout(Stdio::piped());
+        match asking {
+            Asking::Here => command.stdin(Stdio::inherit()).stderr(Stdio::inherit()),
+            // With no stream of a terminal sefy refuses instead of asking.
+            Asking::Never => command.stdin(Stdio::null()).stderr(Stdio::piped()),
+        };
+        let output = command.output().map_err(|err| not_started(err, &asked()))?;
+        if !output.status.success() {
+            let why = String::from_utf8_lossy(&output.stderr);
+            let why = match why.trim() {
+                "" => output.status.to_string(),
+                why => why.to_string(),
+            };
+            bail!("sefy did not hand over {}: {why}", asked());
+        }
+        // What does not read is not quoted: it would be the secrets.
+        let mut values: BTreeMap<String, String> =
+            serde_json::from_slice(&output.stdout).map_err(|_| anyhow::anyhow!("sefy ran, and what came back is not the values of {}", asked()))?;
+        for (name, source) in &missing {
+            let value = values
+                .remove(name)
+                .ok_or_else(|| anyhow::anyhow!("sefy handed over no value for {name} ({source})"))?;
+            taken().insert(source.to_string(), value);
+        }
+    }
+    let taken = taken();
+    Ok(wanted.iter().map(|(name, source)| (name.clone(), taken[&source.to_string()].clone())).collect())
+}
+
+/// The internal command `sefy run` starts for [`fetch_named`].
+pub const HAND_OVER: &str = "hand-over";
+
+/// Print the named variables of this process as JSON, into the pipe of the
+/// turnout that asked sefy for them.
+pub fn hand_over(names: &[String]) -> Result<()> {
+    use std::io::IsTerminal;
+    if std::io::stdout().is_terminal() {
+        bail!("`turnout {HAND_OVER}` is what turnout runs under sefy to take a value - there is nothing in it for a terminal");
+    }
+    let values = names
+        .iter()
+        .map(|name| Ok((name, std::env::var(name).with_context(|| format!("no usable value in {name}"))?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    println!("{}", serde_json::to_string(&values)?);
+    Ok(())
+}
 
 /// One `--with` as typed.
 #[derive(Debug, PartialEq, Eq)]
@@ -26,10 +183,7 @@ pub struct With {
     /// The variable the value goes to; `None` reads the record as
     /// `NAME=value` lines, each its own variable.
     variable: Option<String>,
-    /// The record, as sefy finds it: an id, a title, or text to search for.
-    reference: String,
-    /// A field other than the record's own secret.
-    field: Option<String>,
+    source: Source,
 }
 
 impl With {
@@ -45,27 +199,10 @@ impl With {
         if let Some(variable) = variable {
             envset::validate_name(variable)?;
         }
-        let record = source.strip_prefix("sefy:").ok_or_else(shape)?;
-        let (reference, field) = match record.rsplit_once('#') {
-            Some((reference, field)) if !field.is_empty() => (reference, Some(field)),
-            _ => (record, None),
-        };
-        if reference.trim().is_empty() {
-            return Err(shape());
-        }
         Ok(Self {
             variable: variable.map(str::to_string),
-            reference: reference.to_string(),
-            field: field.map(str::to_string),
+            source: Source::parse(source).ok_or_else(shape)?,
         })
-    }
-
-    /// How the record is named back in a message.
-    fn describe(&self) -> String {
-        match &self.field {
-            Some(field) => format!("sefy:{}#{field}", self.reference),
-            None => format!("sefy:{}", self.reference),
-        }
     }
 
     /// Ask sefy for the record and turn it into variables.
@@ -82,7 +219,7 @@ impl With {
         let advice = || {
             format!(
                 "{0} is not a record of NAME=value lines - name the variable its value goes to: `--with VAR={0}`",
-                self.describe()
+                self.source
             )
         };
         // Why it does not parse is not said: the reason would quote a piece
@@ -98,13 +235,9 @@ impl With {
     /// The terminal stays sefy's: when its vault is locked it asks for the
     /// master password there, and says there what it could not find.
     fn get(&self) -> Result<String> {
-        let program = std::env::var(SEFY_ENV)
-            .ok()
-            .filter(|path| !path.trim().is_empty())
-            .unwrap_or_else(|| "sefy".to_string());
-        let mut command = Command::new(&program);
-        command.args(["get", &self.reference, "--stdout"]);
-        if let Some(field) = &self.field {
+        let mut command = Command::new(program());
+        command.args(["get", &self.source.reference, "--stdout"]);
+        if let Some(field) = &self.source.field {
             command.args(["--field", field]);
         }
         let output = command
@@ -112,17 +245,11 @@ impl With {
             .stderr(Stdio::inherit())
             .stdout(Stdio::piped())
             .output()
-            .map_err(|err| match err.kind() {
-                std::io::ErrorKind::NotFound => anyhow::anyhow!(
-                    "--with {} needs sefy, and there is no `{program}` to run - install it (https://github.com/lacodda/sefy), or name the program in {SEFY_ENV}",
-                    self.describe()
-                ),
-                _ => anyhow::Error::new(err).context(format!("cannot run `{program}`")),
-            })?;
+            .map_err(|err| not_started(err, &format!("--with {}", self.source)))?;
         if !output.status.success() {
-            bail!("sefy did not hand over {} ({})", self.describe(), output.status);
+            bail!("sefy did not hand over {} ({})", self.source, output.status);
         }
-        let secret = String::from_utf8(output.stdout).map_err(|_| anyhow::anyhow!("{} is not text", self.describe()))?;
+        let secret = String::from_utf8(output.stdout).map_err(|_| anyhow::anyhow!("{} is not text", self.source))?;
         // The line break is the print's, not the secret's.
         let secret = secret.strip_suffix('\n').unwrap_or(&secret);
         Ok(secret.strip_suffix('\r').unwrap_or(secret).to_string())
@@ -148,8 +275,22 @@ mod tests {
     fn with(variable: Option<&str>, reference: &str, field: Option<&str>) -> With {
         With {
             variable: variable.map(str::to_string),
-            reference: reference.to_string(),
-            field: field.map(str::to_string),
+            source: Source {
+                reference: reference.to_string(),
+                field: field.map(str::to_string),
+            },
+        }
+    }
+
+    /// A place is written back as it was read, which is how the catalog and
+    /// an export keep it.
+    #[test]
+    fn a_source_reads_back_as_it_was_typed() {
+        for text in ["sefy:db", "sefy:db#login", "sefy:My App = dev#api key", "sefy:issue #", "sefy:C# notes#token"] {
+            assert_eq!(Source::parse(text).unwrap().to_string(), text);
+        }
+        for bad in ["db#login", "sefy:", "sefy: ", "sefy:#login", "op:db", ""] {
+            assert_eq!(Source::parse(bad), None, "{bad}");
         }
     }
 

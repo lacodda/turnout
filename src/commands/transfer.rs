@@ -25,13 +25,20 @@ pub fn export(path: Option<PathBuf>, with_secrets: bool) -> Result<()> {
 
     let mut snapshot = Snapshot::new(apps, servers, credentials, remote_paths, groups, targets);
     snapshot.env = envset::sets()?;
-    let variables: usize = snapshot.env.iter().map(|set| set.variables.len()).sum();
+    let (elsewhere, variables) = snapshot
+        .env
+        .iter()
+        .flat_map(|set| &set.variables)
+        .partition::<Vec<_>, _>(|variable| variable.from.is_some());
+    let (elsewhere, variables) = (elsewhere.len(), variables.len());
     if with_secrets {
         let mut collected = collect_secrets(&snapshot.credentials)?;
         // A variable's value is a secret like any other, and travels the
         // same way: sealed, under a key no credential can be named.
         for set in &snapshot.env {
-            for (name, value) in envset::values(&set.app, &set.server)? {
+            // One that lives in sefy is not this machine's to carry: its place
+            // goes with the names.
+            for (name, value) in envset::stored_values(set)? {
                 collected.insert(envset::sealed_key(&set.app, &set.server, &name), value);
             }
         }
@@ -67,6 +74,9 @@ pub fn export(path: Option<PathBuf>, with_secrets: bool) -> Result<()> {
         }
         None => println!("  Secrets are NOT included - re-run with --with-secrets to take them along."),
     }
+    if elsewhere > 0 {
+        println!("  {elsewhere} variable(s) live in sefy: the file says where, and carries no value of theirs.");
+    }
     crate::journal::record("export", None, None, Some(&format!("{} apps", snapshot.apps.len())));
     Ok(())
 }
@@ -101,7 +111,12 @@ pub fn import(path: PathBuf, force: bool) -> Result<()> {
     let mut report = Report::default();
     // Names without values: nothing to store, only something to say.
     if snapshot.secrets.is_none() {
-        report.variables_named = snapshot.env.iter().map(|set| set.variables.len()).sum();
+        report.variables_named = snapshot
+            .env
+            .iter()
+            .flat_map(|set| &set.variables)
+            .filter(|variable| variable.from.is_none())
+            .count();
     }
     let mut groups = store::load_groups()?;
     // Servers before apps: an app's allow-list names servers, which may be
@@ -197,6 +212,26 @@ pub fn import(path: PathBuf, force: bool) -> Result<()> {
         store::save_targets,
     )?;
 
+    // A variable that lives elsewhere is whole without a secret: its place is
+    // all there is of it.
+    for set in &snapshot.env {
+        for variable in &set.variables {
+            let Some(from) = &variable.from else { continue };
+            let (app, server, name) = (&set.app, &set.server, &variable.name);
+            let whose = format!("{name} of '{app}' on '{server}'");
+            if !apps.iter().any(|known| &known.name == app) || !servers.iter().any(|known| &known.name == server) {
+                report.variables_left.push(whose);
+            } else if !force && envset::names(app, server)?.contains(name) {
+                report.variables_kept.push(whose);
+            } else if let Some(source) = crate::with::Source::parse(from) {
+                envset::refer(app, server, name, &source)?;
+                report.variables_elsewhere += 1;
+            } else {
+                report.variables_left.push(whose);
+            }
+        }
+    }
+
     // A secret goes with its credential, never past it. Writing every secret
     // in the file used to replace the password of a credential whose entry the
     // import had just kept: this machine's `deploy` entry stayed, its password
@@ -253,6 +288,8 @@ struct Report {
     variables: usize,
     /// Variables this machine already had, kept as they were.
     variables_kept: Vec<String>,
+    /// Variables whose value is taken from sefy: only their places travel.
+    variables_elsewhere: usize,
     /// Variables whose app or server is not in the catalog.
     variables_left: Vec<String>,
     /// Variables the file only names: it was exported without secrets.
@@ -297,6 +334,12 @@ impl Report {
         }
         if self.variables > 0 {
             println!("Restored {} variable(s) of the apps (`turnout env list`) to the OS keyring.", self.variables);
+        }
+        if self.variables_elsewhere > 0 {
+            println!(
+                "Imported {} variable(s) whose values stay in sefy - this machine needs the same vault to run with them.",
+                self.variables_elsewhere
+            );
         }
         if !self.variables_kept.is_empty() {
             println!("Kept this machine's value of {}.", self.variables_kept.join(", "));

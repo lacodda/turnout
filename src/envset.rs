@@ -8,6 +8,10 @@
 //! without asking the keyring for anything, and what an export carries when
 //! it is not asked for secrets.
 //!
+//! A variable may live somewhere else altogether: `env set NAME --from
+//! sefy:RECORD#FIELD` keeps that place in the catalog and nothing in the
+//! keyring, and the value is taken from there each time ([`crate::with`], ADR 0052).
+//!
 //! One set serves every road a variable takes: `dev` and `run` put it into
 //! the command's environment, a deploy's build gets the set of the stand it
 //! goes to, and a target that names an env file has that file written on the
@@ -23,6 +27,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::with::{Asking, Source, fetch_named};
 use crate::{secrets, store};
 
 /// The variables of one app on one server, by name.
@@ -38,9 +43,30 @@ pub struct EnvSet {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Variable {
     pub name: String,
-    /// 0 for an empty value, which has nothing to store.
+    /// 0 for an empty value, which has nothing to store, and for one that
+    /// is not stored here at all.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub parts: u32,
+    /// Where the value is taken from instead of the keyring, every time it is
+    /// needed: `sefy:NAME[#FIELD]` (v1.11.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+impl Variable {
+    /// The place the value is taken from, for one that is not kept here.
+    fn source(&self) -> Result<Option<Source>> {
+        let Some(from) = &self.from else {
+            return Ok(None);
+        };
+        let source = Source::parse(from).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} is to come from '{from}', which this turnout does not know - it takes `sefy:NAME[#FIELD]`",
+                self.name
+            )
+        })?;
+        Ok(Some(source))
+    }
 }
 
 fn one() -> u32 {
@@ -132,6 +158,59 @@ pub struct Stored {
     pub replaced: Vec<String>,
 }
 
+/// Where the set of `app` on `server` is among `sets`, which gets one when it
+/// has none.
+fn open(sets: &mut Vec<EnvSet>, app: &str, server: &str) -> usize {
+    if let Some(index) = sets.iter().position(|set| set.app == app && set.server == server) {
+        return index;
+    }
+    sets.push(EnvSet {
+        app: app.to_string(),
+        server: server.to_string(),
+        variables: Vec::new(),
+    });
+    sets.len() - 1
+}
+
+fn save(mut sets: Vec<EnvSet>, changed: usize) -> Result<()> {
+    sets[changed].variables.sort_by(|a, b| a.name.cmp(&b.name));
+    sets.sort_by(|a, b| (&a.app, &a.server).cmp(&(&b.app, &b.server)));
+    store::save_env(&sets)
+}
+
+/// Have a variable of `app` on `server` taken from `source` from now on: the
+/// value the keyring held for it goes, and none takes its place.
+pub fn refer(app: &str, server: &str, name: &str, source: &Source) -> Result<Stored> {
+    validate_name(name)?;
+    let mut sets = store::load_env()?;
+    let index = open(&mut sets, app, server);
+    let mut stored = Stored::default();
+    let variable = Variable {
+        name: name.to_string(),
+        parts: 0,
+        from: Some(source.to_string()),
+    };
+    let known = sets[index].variables.iter().position(|known| known.name == name);
+    let old = match known {
+        Some(known) => {
+            stored.replaced.push(name.to_string());
+            Some(std::mem::replace(&mut sets[index].variables[known], variable))
+        }
+        None => {
+            stored.added.push(name.to_string());
+            sets[index].variables.push(variable);
+            None
+        }
+    };
+    // The catalog first, as the value is not needed any more: one the keyring
+    // would not let go of is a leftover, and not a name without a value.
+    save(sets, index)?;
+    if let Some(old) = old {
+        erase(app, server, &old)?;
+    }
+    Ok(stored)
+}
+
 /// Store `pairs` as variables of `app` on `server`; a name already there gets
 /// the new value.
 ///
@@ -143,17 +222,7 @@ pub fn put(app: &str, server: &str, pairs: &[(String, String)]) -> Result<Stored
         validate_name(name)?;
     }
     let mut sets = store::load_env()?;
-    let index = match sets.iter().position(|set| set.app == app && set.server == server) {
-        Some(index) => index,
-        None => {
-            sets.push(EnvSet {
-                app: app.to_string(),
-                server: server.to_string(),
-                variables: Vec::new(),
-            });
-            sets.len() - 1
-        }
-    };
+    let index = open(&mut sets, app, server);
     let mut stored = Stored::default();
     for (name, value) in pairs {
         let pieces = pieces(value);
@@ -169,19 +238,22 @@ pub fn put(app: &str, server: &str, pairs: &[(String, String)]) -> Result<Stored
                     secrets::delete(&account(app, server, name, part))?;
                 }
                 variable.parts = parts;
+                variable.from = None;
                 if !stored.replaced.contains(name) && !stored.added.contains(name) {
                     stored.replaced.push(name.clone());
                 }
             }
             None => {
-                variables.push(Variable { name: name.clone(), parts });
+                variables.push(Variable {
+                    name: name.clone(),
+                    parts,
+                    from: None,
+                });
                 stored.added.push(name.clone());
             }
         }
     }
-    sets[index].variables.sort_by(|a, b| a.name.cmp(&b.name));
-    sets.sort_by(|a, b| (&a.app, &a.server).cmp(&(&b.app, &b.server)));
-    store::save_env(&sets)?;
+    save(sets, index)?;
     Ok(stored)
 }
 
@@ -190,13 +262,38 @@ pub fn put(app: &str, server: &str, pairs: &[(String, String)]) -> Result<Stored
 /// A name whose value the keyring does not hold is an error that says which:
 /// a command started without it would fail somewhere in the app, with the
 /// app's own words for a missing password.
+///
+/// One that lives in sefy is taken from there, and sefy may ask for its master
+/// password in this terminal.
 pub fn values(app: &str, server: &str) -> Result<Vec<(String, String)>> {
+    values_with(app, server, Asking::Here)
+}
+
+/// [`values`], with a say in whether anything may be asked.
+pub fn values_with(app: &str, server: &str, asking: Asking) -> Result<Vec<(String, String)>> {
     let sets = store::load_env()?;
     let Some(set) = find(&sets, app, server) else {
         return Ok(Vec::new());
     };
+    // The keyring first: it asks nobody, and a name it lost is known before
+    // anyone has typed a password.
+    let mut values: BTreeMap<String, String> = stored_values(set)?.into_iter().collect();
+    let mut elsewhere = Vec::new();
+    for variable in &set.variables {
+        if let Some(source) = variable.source()? {
+            elsewhere.push((variable.name.clone(), source));
+        }
+    }
+    values.extend(fetch_named(&elsewhere, asking).with_context(|| format!("the variables of '{app}' on '{server}' are not complete"))?);
+    Ok(values.into_iter().collect())
+}
+
+/// The variables of a set whose values the keyring holds, with them.
+pub fn stored_values(set: &EnvSet) -> Result<Vec<(String, String)>> {
+    let (app, server) = (&set.app, &set.server);
     set.variables
         .iter()
+        .filter(|variable| variable.from.is_none())
         .map(|variable| {
             let mut value = String::new();
             for part in 0..variable.parts {

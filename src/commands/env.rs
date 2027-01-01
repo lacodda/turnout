@@ -14,11 +14,17 @@ use serde::Serialize;
 
 use crate::cli::{EnvCommand, Format, Stand};
 use crate::model::App;
+use crate::with::{Asking, Source};
 use crate::{envset, output, pick, store};
 
 pub fn run(command: EnvCommand) -> Result<()> {
     match command {
-        EnvCommand::Set { variables, stand } => set(variables, stand),
+        EnvCommand::Set {
+            variables,
+            from: Some(from),
+            stand,
+        } => refer(variables, &from, stand),
+        EnvCommand::Set { variables, from: None, stand } => set(variables, stand),
         EnvCommand::List { stand, show, format } => {
             if show {
                 self::show(stand)
@@ -91,6 +97,34 @@ fn set(variables: Vec<String>, stand: Stand) -> Result<()> {
     Ok(())
 }
 
+/// `env set NAME --from sefy:RECORD#FIELD`: keep the place and not the value.
+fn refer(variables: Vec<String>, from: &str, stand: Stand) -> Result<()> {
+    let [name] = variables.as_slice() else {
+        bail!(
+            "--from names the place of one value, and {} names were given - set them one at a time",
+            variables.len()
+        );
+    };
+    if let Some((name, _)) = name.split_once('=') {
+        bail!("{name} is given a value and a place to take it from - leave one of them out");
+    }
+    let source = Source::parse(from).ok_or_else(|| anyhow::anyhow!("--from takes `sefy:RECORD` or `sefy:RECORD#FIELD`, not '{from}'"))?;
+    let (app, server) = resolve(stand)?;
+    envset::validate_name(name)?;
+    refuse_the_gateway_variable(&app, name)?;
+    // Taken once now: a title with a typo in it is found here, and not by a
+    // deploy a week later.
+    crate::with::fetch_named(&[(name.clone(), source.clone())], Asking::Here)?;
+    let stored = envset::refer(&app.name, &server, name, &source)?;
+    crate::journal::record("env.set", Some(&app.name), Some(&server), Some(name));
+    let did = if stored.added.is_empty() { "now comes" } else { "comes" };
+    println!(
+        "{name} for '{}' on '{server}' {did} from {source}: the value stays there, and is taken each time it is needed.",
+        app.name
+    );
+    Ok(())
+}
+
 /// A value nobody typed on the command line: asked for without an echo on a
 /// terminal, read whole from standard input otherwise.
 fn ask(name: &str, app: &str, server: &str) -> Result<String> {
@@ -140,6 +174,9 @@ struct SetView {
     /// The stand the app points at now - the set `dev` and `run` hand over.
     current: bool,
     variables: Vec<String>,
+    /// Where the value of a variable that is not in the keyring is taken from,
+    /// by its name.
+    from: std::collections::BTreeMap<String, String>,
 }
 
 fn list(stand: Stand, format: Format) -> Result<()> {
@@ -162,7 +199,8 @@ fn list(stand: Stand, format: Format) -> Result<()> {
         .filter(|set| stand.server.as_ref().is_none_or(|server| &set.server == server))
         .map(|set| SetView {
             current: bindings.get(&set.app) == Some(&set.server),
-            variables: set.variables.into_iter().map(|variable| variable.name).collect(),
+            variables: set.variables.iter().map(|variable| variable.name.clone()).collect(),
+            from: set.variables.into_iter().filter_map(|variable| Some((variable.name, variable.from?))).collect(),
             app: set.app,
             server: set.server,
         })
@@ -183,10 +221,20 @@ fn list(stand: Stand, format: Format) -> Result<()> {
             let current = if view.current { " - where it points now" } else { "" };
             lines.push(format!("{} on {} ({count} variable{plural}){current}", view.app, view.server));
             for name in &view.variables {
-                lines.push(format!("  {name}"));
+                lines.push(match view.from.get(name) {
+                    Some(from) => format!("  {name}  from {from}"),
+                    None => format!("  {name}"),
+                });
             }
         }
-        lines.push("Values live in the OS keyring; print one set with `turnout env list --show`.".to_string());
+        let elsewhere = views.iter().any(|view| !view.from.is_empty());
+        let here = views.iter().any(|view| view.from.len() < view.variables.len());
+        let whence = match (here, elsewhere) {
+            (_, false) => "Values live in the OS keyring",
+            (true, true) => "The other values live in the OS keyring",
+            (false, true) => "None of the values is kept here",
+        };
+        lines.push(format!("{whence}; print one set with `turnout env list --show`."));
         lines.join("\n")
     })
 }
@@ -216,10 +264,7 @@ fn remove(names: Vec<String>, all: bool, assume_yes: bool, stand: Stand) -> Resu
         println!("No variables stored for '{}' on '{server}'.", app.name);
         return Ok(());
     }
-    let confirmed = pick::confirm_destructive(
-        format!("Remove {} of '{}' on '{server}' from the keyring?", going.join(", "), app.name),
-        assume_yes,
-    )?;
+    let confirmed = pick::confirm_destructive(format!("Remove {} of '{}' on '{server}'?", going.join(", "), app.name), assume_yes)?;
     if !confirmed {
         println!("Cancelled.");
         return Ok(());

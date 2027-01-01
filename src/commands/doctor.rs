@@ -510,11 +510,31 @@ pub(crate) fn variables_check(set: &crate::envset::EnvSet) -> Option<CheckView> 
     let count = set.variables.len();
     if gone.is_empty() {
         let variables = plural(count, "variable", "variables");
+        let elsewhere = set.variables.iter().filter(|variable| variable.from.is_some()).count();
+        if elsewhere > 0 && !crate::with::is_there() {
+            return Some(
+                CheckView::fail(
+                    APPS,
+                    "variables",
+                    name,
+                    format!(
+                        "{elsewhere} of its {count} {variables} for {} come from sefy, and there is no sefy on this machine - `dev` and a deploy there stop at that",
+                        set.server
+                    ),
+                )
+                .fix(format!("install sefy (https://github.com/lacodda/sefy), or name the program in {}", crate::with::SEFY_ENV)),
+            );
+        }
+        let whence = match count - elsewhere {
+            _ if elsewhere == 0 => "in the keyring".to_string(),
+            0 => "from sefy".to_string(),
+            kept => format!("{kept} in the keyring and {elsewhere} from sefy"),
+        };
         return Some(CheckView::ok(
             APPS,
             "variables",
             name,
-            format!("{count} {variables} for {}, in the keyring", set.server),
+            format!("{count} {variables} for {}, {whence}", set.server),
         ));
     }
     Some(

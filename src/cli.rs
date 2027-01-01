@@ -265,6 +265,12 @@ pub enum Command {
         /// Only this command of the app
         command: Option<String>,
     },
+    /// Print variables of this process for the turnout that asked sefy for them (internal)
+    #[command(name = "hand-over", hide = true)]
+    HandOver {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
     /// Run a detached job and keep its record (internal, what `--detach` spawns)
     #[command(name = "job-run", hide = true)]
     JobRun {
@@ -817,11 +823,15 @@ pub enum EnvCommand {
     ///
     /// `NAME=VALUE` stores what is typed. `NAME` alone asks for the value
     /// without showing it - or reads it from standard input - so a secret
-    /// stays out of the shell history.
+    /// stays out of the shell history. With `--from` nothing is stored: the
+    /// value stays in sefy, and is taken from there each time it is needed.
     Set {
         /// NAME=VALUE, or NAME alone to be asked for the value
         #[arg(required = true, value_name = "NAME[=VALUE]")]
         variables: Vec<String>,
+        /// Take the value from sefy every time instead of storing it: `sefy:RECORD[#FIELD]`
+        #[arg(long, value_name = "SOURCE")]
+        from: Option<String>,
         #[command(flatten)]
         stand: Stand,
     },

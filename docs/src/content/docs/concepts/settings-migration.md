@@ -19,11 +19,13 @@ Migrating settings from schema 2 to 3.
 
 Then the command you actually typed carries on. There is no separate migrate command to remember: a tool that refuses to start until you type a magic word is just a worse error message.
 
-## Schema 11: a path says how its data is copied
+## Schema 11: a stand's data, and values that stay in sefy
 
 **v1.11.0** lets a [path](/turnout/reference/path/) name the command that copies its stand's data before a deploy, and the one that puts the copy back - see [A stand's data](/turnout/concepts/stand-data/). Both are optional and nothing is rewritten.
 
 A turnout older than v1.11 editing such a path would drop both, and the next deploy would migrate the stand's database with no copy of it. After the bump it refuses the directory instead.
+
+The same release lets a [variable](/turnout/reference/env/#a-value-that-stays-in-sefy) be a place in sefy instead of a value in the keyring: `env.json` has the place under `from`. An older turnout would look for the value in the keyring.
 
 ## Schema 10: a target ships a build type
 

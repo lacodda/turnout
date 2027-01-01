@@ -71,6 +71,8 @@ turnout run migrate myapp -w DATABASE_URL=sefy:staging-db -w DB_USER=sefy:stagin
 
 `NAME` is what `sefy get` takes: an item's id, its exact title, or text to search for. turnout runs `sefy get NAME --stdout` and reads the answer; sefy unlocks its vault the way it always does - through its agent, or by asking for the master password in this terminal - and knows nothing of turnout. A variable from `--with` wins over a stored one of the same name, and a later `--with` over an earlier.
 
+A secret the app always takes from there is better said once: [`turnout env set NAME --from sefy:NAME`](/turnout/reference/env/#a-value-that-stays-in-sefy).
+
 sefy has to be on the `PATH`; `TURNOUT_SEFY` names the program when it is somewhere else.
 
 ## Build types

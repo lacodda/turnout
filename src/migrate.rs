@@ -33,7 +33,8 @@ use anyhow::{Context, Result, bail};
 /// 11 since v1.11.0: a path can name what copies its stand's data before a
 /// deploy, and what puts the copy back. Nothing is rewritten, but an older
 /// turnout editing such a path would drop both, and the next deploy would
-/// migrate the stand's database with no copy of it.
+/// migrate the stand's database with no copy of it. And a variable can be a
+/// place in sefy, whose value an older turnout would look for in the keyring.
 ///
 /// 10 since v1.6.0: a target can ship a build type of its app - what
 /// `build-TYPE` builds - and an app can name the directory each type leaves.

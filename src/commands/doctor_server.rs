@@ -186,12 +186,31 @@ fn logins(server: &Server, apps: &[App], credentials: &[Credential], paths: &[cr
         {
             checks.push(check.under(SERVER));
         }
+        // Nobody is asked for a vault's password by a check: with the vault
+        // locked, what the file would hold is not known, and that is said.
         let env_file = target.env_file.as_deref().and_then(|file| {
-            Some(EnvFile {
-                file: crate::model::stand_file(&path.dir, file),
-                text: crate::envset::render(&crate::envset::values(&target.app, &server.name).ok()?),
-                target: target.clone(),
-            })
+            let values = crate::envset::values_with(&target.app, &server.name, crate::with::Asking::Never);
+            let elsewhere = set.is_some_and(|set| set.variables.iter().any(|variable| variable.from.is_some()));
+            match values {
+                Ok(values) => Some(EnvFile {
+                    file: crate::model::stand_file(&path.dir, file),
+                    text: crate::envset::render(&values),
+                    target: target.clone(),
+                }),
+                Err(_) if elsewhere => {
+                    checks.push(
+                        CheckView::warn(
+                            PATHS,
+                            "stand_env",
+                            Some(&target.name),
+                            format!("{file} is not compared: some of its variables come from sefy, which did not hand them over without asking"),
+                        )
+                        .fix("sefy agent"),
+                    );
+                    None
+                }
+                Err(_) => None,
+            }
         });
         let login = logins.entry(credential.name.clone()).or_insert_with(|| Login {
             credential,
@@ -1466,6 +1485,8 @@ mod tests {
             name: "site".into(),
             dir: locked.display().to_string(),
             restart: None,
+            before: None,
+            restore_data: None,
         };
         let checks = path_checks(&session, Dialect::Posix, "deploy", &path, None);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();

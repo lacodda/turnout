@@ -1,6 +1,6 @@
 ---
 title: "env"
-description: Keep the variables an app runs with on a stand - in the OS keyring, handed to dev, run and a deploy.
+description: Keep the variables an app runs with on a stand - in the OS keyring or in sefy, handed to dev, run and a deploy.
 sidebar:
   order: 7.1
 ---
@@ -28,7 +28,12 @@ Every subcommand names the pair the same way:
 
 ```bash
 turnout env set NAME[=VALUE]... [--app APP] [--server SERVER]
+turnout env set NAME --from sefy:RECORD[#FIELD] [--app APP] [--server SERVER]
 ```
+
+| Flag | Meaning |
+| --- | --- |
+| `--from` | Take the value from a [sefy](#a-value-that-stays-in-sefy) record every time instead of storing it |
 
 `NAME=VALUE` stores what is typed. `NAME` alone asks for the value without showing it, so a secret stays out of the shell history; off a terminal the value is read from standard input, one name at a time.
 
@@ -42,6 +47,26 @@ echo "$TOKEN" | turnout env set API_TOKEN --server prod
 
 A name already there gets the new value. Names are what a shell takes: letters, digits and underscores, not starting with a digit. The variable turnout hands the app the [gateway's address](/turnout/reference/app/#how-the-app-learns-the-gateway-address) in is refused: it is this machine's, and turnout sets it on every run.
 
+### A value that stays in sefy
+
+Some secrets have a home already: a stand's database password in a password manager that is backed up and synced. A copy in this machine's keyring is one more place to change when it is rotated, and is not on the next machine. `--from` keeps the place instead of the value:
+
+```bash
+turnout env set DATABASE_PASSWORD --from "sefy:staging db" --server staging
+# DATABASE_PASSWORD for 'myapp' on 'staging' comes from sefy:staging db: the value stays there, and is taken each time it is needed.
+
+turnout env set DATABASE_USER --from "sefy:staging db#login" --server staging
+```
+
+`RECORD` is what [sefy](https://github.com/lacodda/sefy) finds it by: an id, an exact title, or text to search for. Without a `#FIELD` it is the record's own secret - a login's password, a token.
+
+- **The value is taken when a command needs it** - `dev`, `run`, the build of a deploy, the [file a deploy writes on the stand](/turnout/reference/target/#env-file), `env list --show` - and never kept: not in the keyring, the catalog or an export. Change it in sefy, and the next deploy takes the new one.
+- **The vault is opened once per command**, however many variables live there. sefy asks for its master password in this terminal; [`sefy agent`](https://lacodda.github.io/sefy/reference/agent/) keeps the vault open for a while. In the [background](/turnout/concepts/background-jobs/) there is nobody to ask, so a detached deploy needs the agent.
+- **A deploy stops before it writes anything** when the vault stays locked, or has no such record any more. `env set` takes the value once too, so a typo in the title is found on the spot.
+- **`NAME=VALUE` takes it back**: the value is stored here again and the place forgotten.
+
+sefy has to be on the `PATH`; `TURNOUT_SEFY` names the program when it is somewhere else. To borrow a secret for one run only, there is [`--with`](/turnout/reference/run/#from-a-password-manager---with).
+
 ## list
 
 ```bash
@@ -51,7 +76,7 @@ turnout env list [--app APP] [--server SERVER] [--show | --json]
 | Flag | Meaning |
 | --- | --- |
 | `--show` | Print the variables of one app on one stand with their values, as dotenv lines |
-| `--json` | Print the sets as JSON: `app`, `server`, `current` and the `variables` by name |
+| `--json` | Print the sets as JSON: `app`, `server`, `current`, the `variables` by name, and under `from` the place of each one that lives in sefy |
 
 The sets by name, never by value - of the app named or found, or of every app when there is none around:
 
@@ -87,7 +112,7 @@ turnout env remove --all [--yes]
 | `--all` | | Remove every variable the app has on the stand |
 | `--yes` | `-y` | Skip the confirmation prompt |
 
-Takes the values out of the keyring and the names out of the catalog. Removing an [app](/turnout/reference/app/) or a [server](/turnout/reference/server/) takes its variables with it.
+Takes the values out of the keyring and the names out of the catalog; a sefy record stays as it is. Removing an [app](/turnout/reference/app/) or a [server](/turnout/reference/server/) takes its variables with it.
 
 ## import
 
@@ -112,7 +137,8 @@ The file is left as it is, and still holds the values in plain text. Once the ap
 
 - **Values** - in the OS keyring: Windows Credential Manager, macOS Keychain or Linux Secret Service. A long value is stored in pieces, since Windows holds 2560 bytes per entry; `env list --show` and every run read it back whole.
 - **Names** - in `env.json` in the data directory, so `env list` asks the keyring for nothing.
-- **In an export** - the names always; the values only with [`--with-secrets`](/turnout/reference/export/#taking-secrets-along), sealed with the passphrase like every other secret.
+- **Places** - a variable set `--from` sefy has its place in `env.json` beside its name, and no value anywhere in turnout.
+- **In an export** - the names and the places always; the values the keyring holds only with [`--with-secrets`](/turnout/reference/export/#taking-secrets-along), sealed with the passphrase like every other secret.
 
 A name whose value the keyring no longer holds stops the command that needs it, and says which one to store again.
 

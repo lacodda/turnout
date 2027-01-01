@@ -25,7 +25,8 @@ use crate::model::{App, Credential, Group, Server, Target};
 ///
 /// 9 since v1.11.0: a path can name what copies its stand's data before a
 /// deploy, and what puts the copy back. An older turnout would import it
-/// without them, and deploy to that stand with no copy.
+/// without them, and deploy to that stand with no copy. And a variable can be
+/// a place in sefy, whose value an older turnout would look for here.
 ///
 /// 8 since v1.6.0: a target can ship a build type, and an app can name the
 /// directory each type leaves. An older turnout would import the target

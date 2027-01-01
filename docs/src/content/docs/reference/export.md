@@ -31,7 +31,7 @@ The file is plain JSON, on purpose: it is configuration, and something you can r
 
 Import it on the other machine and everything works except the parts that need a secret - those report it as missing until you run [`turnout pass set`](/turnout/reference/pass/) there.
 
-The variables apps have on their stands ([`turnout env`](/turnout/reference/env/)) are secrets too. The file names them, per app and server, so the other machine knows what to store; their values stay behind.
+The variables apps have on their stands ([`turnout env`](/turnout/reference/env/)) are secrets too. The file names them, per app and server, so the other machine knows what to store; their values stay behind. A variable that [lives in sefy](/turnout/reference/env/#a-value-that-stays-in-sefy) goes as its place - the record's title and field - and works on any machine that has the same vault.
 
 ## Taking secrets along
 

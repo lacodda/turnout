@@ -84,6 +84,7 @@ fn main() {
             | cli::Command::Complete { .. }
             | cli::Command::SelfUpdate { .. }
             | cli::Command::JobRun { .. }
+            | cli::Command::HandOver { .. }
             | cli::Command::Tunnel {
                 command: Some(cli::TunnelCommand::Run { .. }),
                 ..
@@ -140,6 +141,7 @@ fn main() {
         cli::Command::Up { name } => commands::up::up(name),
         cli::Command::Down { name } => commands::up::down(name),
         cli::Command::Stop { name, command } => commands::jobs::stop(name, command),
+        cli::Command::HandOver { names } => with::hand_over(&names),
         cli::Command::JobRun {
             app,
             command,

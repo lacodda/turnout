@@ -6256,8 +6256,8 @@ fn env_keeps_the_variables_of_an_app_per_stand() {
     assert_eq!(
         sets,
         serde_json::json!([
-            {"app": "web", "server": "prod", "current": false, "variables": ["DATABASE_URL"]},
-            {"app": "web", "server": "staging", "current": true, "variables": ["API_KEY", "DATABASE_URL", "EMPTY", "GREETING"]},
+            {"app": "web", "server": "prod", "current": false, "variables": ["DATABASE_URL"], "from": {}},
+            {"app": "web", "server": "staging", "current": true, "variables": ["API_KEY", "DATABASE_URL", "EMPTY", "GREETING"], "from": {}},
         ])
     );
     // The values are in the keyring, the names in the catalog - and only there.
@@ -6452,12 +6452,29 @@ fn fake_sefy(dir: &std::path::Path) -> std::path::PathBuf {
     std::fs::write(
         &script,
         "@echo off\r\n\
+         if \"%1\"==\"run\" goto run\r\n\
          if not \"%1\"==\"get\" exit /b 2\r\n\
          if \"%2\"==\"github\" if \"%4\"==\"--field\" (echo field-%5& exit /b 0)\r\n\
          if \"%2\"==\"github\" (echo tok-123& exit /b 0)\r\n\
          if \"%2\"==\"myapp-dev\" (echo DATABASE_URL=postgres://from-sefy& echo GREETING='from sefy'& exit /b 0)\r\n\
          echo nothing matches 1>&2\r\n\
-         exit /b 1\r\n",
+         exit /b 1\r\n\
+         :run\r\n\
+         echo asked>>\"%~dp0asked.txt\"\r\n\
+         :next\r\n\
+         shift\r\n\
+         if \"%~1\"==\"--env\" goto next\r\n\
+         if \"%~1\"==\"--\" goto hand\r\n\
+         set found=\r\n\
+         for /f \"tokens=1* delims==\" %%a in (\"%~1\") do (\r\n\
+         if \"%%b\"==\"db#password\" set \"%%a=p&ss=word\"& set found=1\r\n\
+         if \"%%b\"==\"ci\" set \"%%a=tok-123\"& set found=1\r\n\
+         if not defined found echo cannot set %%a: nothing matches \"%%b\" 1>&2\r\n\
+         )\r\n\
+         if not defined found exit /b 1\r\n\
+         goto next\r\n\
+         :hand\r\n\
+         \"%~2\" %3 %4 %5 %6\r\n",
     )
     .unwrap();
     script
@@ -6470,6 +6487,13 @@ fn fake_sefy(dir: &std::path::Path) -> std::path::PathBuf {
     std::fs::write(
         &script,
         "#!/bin/sh\n\
+         if [ \"$1\" = run ]; then shift; echo asked >> \"$(dirname \"$0\")/asked.txt\"\n\
+         while [ \"$1\" != -- ]; do\n\
+         case \"$2\" in\n\
+         *=db#password) export \"${2%%=*}=p&ss=word\" ;;\n\
+         *=ci) export \"${2%%=*}=tok-123\" ;;\n\
+         *) echo \"cannot set ${2%%=*}: nothing matches \\\"${2#*=}\\\"\" >&2; exit 1 ;;\n\
+         esac; shift 2; done; shift; exec \"$@\"; fi\n\
          [ \"$1\" = get ] || exit 2\n\
          case \"$2\" in\n\
          github) if [ \"$4\" = --field ]; then echo \"field-$5\"; else echo tok-123; fi ;;\n\
@@ -6559,6 +6583,154 @@ fn with_takes_variables_from_sefy_for_one_run() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("needs sefy").and(predicate::str::contains("TURNOUT_SEFY")));
+}
+
+/// A variable set `--from` sefy is a place and no value: nothing of it is in
+/// the keyring or the catalog, and whoever needs it gets what the vault has
+/// at that moment - asked once, however many there are.
+#[test]
+fn a_variable_can_live_in_sefy() {
+    let (dir, project) = workspace();
+    app_on_two_stands(dir.path(), &project, &["TOKEN", "GREETING"]);
+    let sefy = fake_sefy(dir.path());
+    let asked = || std::fs::read_to_string(dir.path().join("asked.txt")).unwrap_or_default().lines().count();
+    let env = |args: &[&str]| {
+        let mut command = turnout(dir.path());
+        command.env("TURNOUT_SEFY", &sefy).arg("env").args(args).args(["--app", "web"]);
+        command.assert()
+    };
+    env(&["set", "GREETING=hello", "TOKEN=typed"]).success();
+    env(&["set", "DB_PASSWORD", "--from", "sefy:db#password"])
+        .success()
+        .stdout(predicate::str::contains("DB_PASSWORD for 'web' on 'staging' comes from sefy:db#password"));
+    env(&["set", "TOKEN", "--from", "sefy:ci"])
+        .success()
+        .stdout(predicate::str::contains("now comes from sefy:ci"));
+    let secrets = stored_secrets(dir.path());
+    assert_eq!(
+        secrets.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["env/web/staging/GREETING"],
+        "the typed token went"
+    );
+    let catalog = std::fs::read_to_string(dir.path().join("env.json")).unwrap();
+    assert!(
+        catalog.contains("sefy:db#password") && !catalog.contains("p&ss") && !catalog.contains("tok-123"),
+        "{catalog}"
+    );
+
+    let before = asked();
+    turnout(dir.path())
+        .env("TURNOUT_SEFY", &sefy)
+        .args(["dev", "web"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("[tok-123] [hello]"))
+        .stderr(predicate::str::contains("3 variables of 'staging'"));
+    assert_eq!(asked(), before + 1, "one question for the two of them");
+    env(&["list", "--show"])
+        .success()
+        .stdout("DB_PASSWORD='p&ss=word'\nGREETING=hello\nTOKEN=tok-123\n");
+
+    // By name and place, never by value - and asking nobody.
+    let before = asked();
+    env(&["list"]).success().stdout(
+        predicate::str::contains("  DB_PASSWORD  from sefy:db#password\n  GREETING\n  TOKEN  from sefy:ci\n")
+            .and(predicate::str::contains("The other values live")),
+    );
+    let json: serde_json::Value = serde_json::from_slice(&env(&["list", "--json"]).success().get_output().stdout).unwrap();
+    assert_eq!(json[0]["variables"], serde_json::json!(["DB_PASSWORD", "GREETING", "TOKEN"]));
+    assert_eq!(json[0]["from"], serde_json::json!({"DB_PASSWORD": "sefy:db#password", "TOKEN": "sefy:ci"}));
+    assert_eq!(asked(), before);
+
+    // A value typed in its place is stored here again.
+    env(&["set", "TOKEN=mine"]).success();
+    assert_eq!(stored_secrets(dir.path())["env/web/staging/TOKEN"], "mine");
+    assert!(!std::fs::read_to_string(dir.path().join("env.json")).unwrap().contains("sefy:ci"));
+}
+
+/// What cannot be taken is found when it is set, and what has gone from the
+/// vault since stops the command that needs it, by name.
+#[test]
+fn a_variable_sefy_does_not_hand_over_stops_the_command() {
+    let (dir, project) = workspace();
+    app_on_two_stands(dir.path(), &project, &["TOKEN"]);
+    let sefy = fake_sefy(dir.path());
+    let refused = |args: &[&str], sefy: &std::path::Path, why: &str| {
+        turnout(dir.path())
+            .env("TURNOUT_SEFY", sefy)
+            .args(args)
+            .assert()
+            .failure()
+            .stdout(predicate::str::contains("dev server").not())
+            .stderr(predicate::str::contains(why.to_string()));
+    };
+    let set = |name: &'static str, from: &'static str| ["env", "set", name, "--app", "web", "--from", from];
+    refused(&set("TOKEN", "sefy:typo"), &sefy, "sefy did not hand over TOKEN (sefy:typo)");
+    refused(&set("TOKEN", "vault:ci"), &sefy, "--from takes `sefy:RECORD`");
+    refused(&set("TOKEN=x", "sefy:ci"), &sefy, "a value and a place");
+    refused(&["env", "set", "A", "B", "--app", "web", "--from", "sefy:ci"], &sefy, "one at a time");
+    assert!(!dir.path().join("env.json").exists(), "nothing of it is kept");
+
+    turnout(dir.path()).env("TURNOUT_SEFY", &sefy).args(set("TOKEN", "sefy:ci")).assert().success();
+    let catalog = dir.path().join("env.json");
+    let text = std::fs::read_to_string(&catalog).unwrap();
+    std::fs::write(&catalog, text.replace("sefy:ci", "sefy:gone")).unwrap();
+    refused(&["dev", "web"], &sefy, "sefy did not hand over TOKEN (sefy:gone)");
+    refused(&["dev", "web"], &dir.path().join("not-installed"), "TOKEN (sefy:gone) needs sefy");
+    // The doctor asks for no value, and sees that there is nothing to ask.
+    let doctor = |sefy: &std::path::Path| {
+        let output = turnout(dir.path()).env("TURNOUT_SEFY", sefy).args(["doctor", "--json"]).output().unwrap();
+        let view: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let check = view["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["check"] == "variables")
+            .unwrap()
+            .clone();
+        (check["state"].as_str().unwrap().to_string(), check["message"].as_str().unwrap().to_string())
+    };
+    assert_eq!(doctor(&sefy), ("ok".into(), "1 variable for staging, from sefy".into()));
+    let (state, message) = doctor(&dir.path().join("not-installed"));
+    assert!(state == "fail" && message.contains("no sefy on this machine"), "{state}: {message}");
+}
+
+/// The place travels with an export as the names do, whole without a secret:
+/// another machine with the same vault has the variable as soon as it
+/// imports. The value is in no export, sealed or not.
+#[test]
+fn a_variable_in_sefy_travels_as_its_place() {
+    let (source, project) = workspace();
+    app_on_two_stands(source.path(), &project, &["TOKEN"]);
+    let sefy = fake_sefy(source.path());
+    turnout(source.path())
+        .env("TURNOUT_SEFY", &sefy)
+        .args(["env", "set", "TOKEN", "--app", "web", "--from", "sefy:ci"])
+        .assert()
+        .success();
+    let plain = source.path().join("plain.json");
+    turnout(source.path())
+        .args(["export", "--output"])
+        .arg(&plain)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("1 variable(s) live in sefy").and(predicate::str::contains("only the names").not()));
+    let text = std::fs::read_to_string(&plain).unwrap();
+    assert!(text.contains("sefy:ci") && !text.contains("tok-123"), "{text}");
+    let bare = tempfile::tempdir().unwrap();
+    turnout(bare.path()).args(["setup", "--yes"]).assert().success();
+    turnout(bare.path())
+        .arg("import")
+        .arg(&plain)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("1 variable(s) whose values stay in sefy").and(predicate::str::contains("without their values").not()));
+    turnout(bare.path())
+        .env("TURNOUT_SEFY", &sefy)
+        .args(["env", "list", "--show", "--app", "web", "--server", "staging"])
+        .assert()
+        .success()
+        .stdout("TOKEN=tok-123\n");
 }
 
 /// Variables are secrets: an export names them, and carries their values
