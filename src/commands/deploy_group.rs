@@ -314,7 +314,7 @@ impl Consist {
                 .and_then(|record| record.data_copy.as_deref());
             if let Some(copy) = copy {
                 let target = cars[index].target;
-                eprintln!("  {}: {}", label(target), crate::stand_data::left_as_is(target, copy));
+                eprintln!("  {}: {}", label(target), crate::stand_data::left_as_is(target, copy, "newer"));
             }
         }
         let named = |wanted: fn(&Fate) -> bool| -> Vec<String> {

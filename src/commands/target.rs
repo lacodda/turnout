@@ -362,6 +362,9 @@ pub struct TargetView {
     /// `null` when neither does.
     pub before: Option<String>,
     pub restore_data: Option<String>,
+    /// What it runs there once it has written: the path's own command, or the
+    /// one the app's turnout.json describes.
+    pub restart: Option<String>,
     /// The stand the app's turnout.json describes: its port, and what fills
     /// what the target and its path leave empty. `null` for an app with none.
     pub stand: Option<StandView>,
@@ -469,6 +472,7 @@ pub fn views() -> Result<Vec<TargetView>> {
             health: target.health_check(stand).map(HealthView::from),
             before: runs(path, stand).and_then(|path| path.before),
             restore_data: runs(path, stand).and_then(|path| path.restore_data),
+            restart: runs(path, stand).and_then(|path| path.restart),
             stand: stand.map(|stand| StandView {
                 port: stand.port,
                 restart: path.filter(|p| p.restart.is_none()).map(|_| stand.restart.clone()),
@@ -535,17 +539,15 @@ fn show(name: &str, format: Format) -> Result<()> {
                 (None, Some(address)) => format!("  Answers at: {address} (the server's)"),
                 (None, None) => "  Answers at: unknown - the server is missing from the catalog".to_string(),
             },
-            match target
-                .stand
-                .as_ref()
-                .and_then(|stand| stand.restart.as_ref().map(|restart| (stand.port, restart)))
-            {
-                Some((port, restart)) => format!(
-                    "  Restart:    {restart} - with {}={port}, from {}",
+            match (&target.restart, &target.stand) {
+                (Some(restart), Some(stand)) if stand.restart.as_ref() == Some(restart) => format!(
+                    "  Restart:    {restart} - with {}={}, from {}",
                     crate::described::PORT_VARIABLE,
+                    stand.port,
                     crate::described::FILE
                 ),
-                None => String::new(),
+                (Some(restart), _) => format!("  Restart:    {restart} - run after a deploy writes"),
+                (None, _) => String::new(),
             },
             match &target.before {
                 Some(before) => format!("  Before:     {before} - run before a deploy writes, with {}", crate::stand_data::VARIABLE),

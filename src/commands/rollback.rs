@@ -114,11 +114,23 @@ pub fn run(target: Option<String>, to: Option<String>, data: Data) -> Result<()>
     let again = Again::of(&store, &records, record, &route)?;
     println!("Sending the build of {} again", describe(record));
     again.warn();
-    deploy::deploy_one(&route, &again.shipment(copy, None), &data.options(), After { open: false, offer: false })?;
-    if !data.with_data
-        && let Some(left) = history::followed_by(&records, record).and_then(|after| after.data_copy.as_deref())
-    {
-        progress::info(&capital(&stand_data::left_as_is(&route, left)));
+    // The data as that build left it, when somebody kept it and did not ask
+    // for it back.
+    let left = history::followed_by(&records, record)
+        .and_then(|after| after.data_copy.as_deref())
+        .filter(|_| !data.with_data);
+    let sent = deploy::deploy_one(&route, &again.shipment(copy, None), &data.options(), After { open: false, offer: false });
+    match (sent, left) {
+        (Ok(()), Some(left)) => progress::info(&capital(&stand_data::left_as_is(&route, left, "newer"))),
+        // The likeliest reason a build that ran before does not run now.
+        (Err(err), Some(_)) if route.path.restore_data.is_some() => {
+            bail!(
+                "{err:#}\nthe data is the newer build's, and #{0} may not read it - `turnout rollback {1} --to {0} --with-data` puts back the data it left as well",
+                record.id,
+                deploy::label(&route)
+            );
+        }
+        (sent, _) => sent?,
     }
     Ok(())
 }

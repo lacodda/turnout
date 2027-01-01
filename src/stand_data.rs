@@ -239,14 +239,16 @@ pub fn remove(session: &Session, dialect: Dialect, target: &Resolved, name: &str
 }
 
 /// What a person has to know when the files of a stand went back and its data
-/// did not: where the copy is, and the command that puts it back.
-pub fn left_as_is(target: &Resolved, copy: &str) -> String {
+/// did not: where the copy is, and the command that puts it back. `tried` is
+/// the build that had it since - "newer" for a deploy, and "older" for a
+/// rollback that did not work out.
+pub fn left_as_is(target: &Resolved, copy: &str, tried: &str) -> String {
     let named = target.target.as_deref().unwrap_or(&target.app.name);
     let how = match target.path.restore_data {
         Some(_) => format!("`turnout restore {named} --from {copy} --with-data` puts it back"),
         None => format!("it is in {}", remote::backups_dir(&target.path.dir)),
     };
-    format!("the data stays as the newer build left it; the copy from before that is {copy} - {how}")
+    format!("the data stays as the {tried} build left it; the copy from before that is {copy} - {how}")
 }
 
 #[cfg(test)]
@@ -456,6 +458,10 @@ mod tests {
             "the archive and the copy are one pair: {:?}",
             site.beside()
         );
+
+        // A rollback that fails the same way had the older build on the data.
+        let err = format!("{:#}", site.go("v0", "down", |shipment, _| shipment.rollback_of = Some(1)).unwrap_err());
+        assert!(err.contains("the data stays as the older build left it"), "{err}");
 
         site.write_data("two");
         site.go("v3", "down", |shipment, _| shipment.data = Some(copy.clone())).unwrap_err();

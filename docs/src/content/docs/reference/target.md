@@ -65,7 +65,7 @@ There is nothing to set up: a target named `APP-SERVER`, as `add` does by defaul
 
 ```bash
 turnout target list          # name, app -> server, credential and path
-turnout target show myapp-prod   # full card: the build it ships, the directory files land in, the address, the health check, the backups kept, the env file
+turnout target show myapp-prod   # full card: the build it ships, the directory files land in, what runs there before and after, the address, the health check, the backups kept, the env file
 ```
 
 Both take `--json` and print the same fields as JSON - `list` an array of what `show` prints for one. See [JSON output](/turnout/concepts/json-output/).

@@ -6098,10 +6098,15 @@ fn a_path_says_how_its_data_is_copied_and_put_back() {
     let shown = turnout(dir.path()).args(["target", "show", "myapp-staging", "--json"]).assert().success();
     let target: serde_json::Value = serde_json::from_slice(&shown.get_output().stdout).unwrap();
     assert_eq!(
-        (&target["before"], &target["restore_data"]),
-        (&"sh copy.sh".into(), &"sh load.sh".into()),
+        (&target["before"], &target["restore_data"], &target["restart"]),
+        (&"sh copy.sh".into(), &"sh load.sh".into(), &"sh up.sh".into()),
         "{target:#}"
     );
+    turnout(dir.path())
+        .args(["target", "show", "myapp-staging"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Restart:    sh up.sh - run after a deploy writes"));
     path(&["edit", "wwwroot", "--before", ""])
         .failure()
         .stderr(predicate::str::contains("needs one that copies it first"));

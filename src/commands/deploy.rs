@@ -467,6 +467,8 @@ pub struct After {
 /// explains and the record keeps.
 struct Report<'a> {
     reached: Reached,
+    /// It sends the build of an earlier deploy.
+    goes_back: bool,
     prior: Prior,
     /// The copy the data was put back from.
     data_from: Option<String>,
@@ -504,6 +506,7 @@ struct Prior {
 impl Default for Report<'_> {
     fn default() -> Self {
         Self {
+            goes_back: false,
             reached: Reached::BeforeUpload,
             prior: Prior::default(),
             data_from: None,
@@ -624,6 +627,7 @@ pub fn ship(target: &Resolved, shipment: &Shipment, options: &Options, means: &M
                 Mark::Running(run) => entry.note(&mut begun, |record| record.running = Some(run.to_string())),
             }
         })),
+        goes_back: shipment.rollback_of.is_some(),
         ..Report::default()
     };
     let result = deploy_over_ssh(target, shipment, options, &mut report, &connect);
@@ -1435,7 +1439,10 @@ fn fail_and_roll_back(
     let replaced = report.reached == Reached::Refilling || report.data_from.is_some();
     let (refill, left) = match &report.prior.data {
         Some(own) if replaced => (Some(own.as_str()), None),
-        Some(own) if report.reached == Reached::Uploaded => (None, Some(stand_data::left_as_is(target, own))),
+        Some(own) if report.reached == Reached::Uploaded => (
+            None,
+            Some(stand_data::left_as_is(target, own, if report.goes_back { "older" } else { "newer" })),
+        ),
         None if replaced => (
             None,
             Some("the data stays as this rollback put it back: --no-before left no copy of what was there".to_string()),

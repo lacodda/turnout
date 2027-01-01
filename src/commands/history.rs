@@ -193,29 +193,31 @@ impl DeployView {
         if let Some(backup) = &self.put_back {
             return format!("taken back to {backup}");
         }
-        match self.kind {
-            Outcome::Begun if self.outcome == "under_way" => "under way".to_string(),
+        let ended = match self.kind {
+            Outcome::Begun if self.outcome == "under_way" => "under way",
             // Nothing came back to say how it ended: the stand holds all of
             // this build and nobody saw the restart through, or part of it.
-            Outcome::Begun if self.uploaded => "uploaded, then stopped".to_string(),
-            Outcome::Begun => "stopped part-way".to_string(),
-            Outcome::Deployed => match self.rollback_of {
-                Some(id) => format!("deployed (rollback to #{id})"),
-                None => "deployed".to_string(),
-            },
-            Outcome::RolledBack if restart_failed => "restart failed, rolled back".to_string(),
-            Outcome::RolledBack if check_failed => "check failed, rolled back".to_string(),
+            Outcome::Begun if self.uploaded => "uploaded, then stopped",
+            Outcome::Begun => "stopped part-way",
+            Outcome::Deployed => "deployed",
+            Outcome::RolledBack if restart_failed => "restart failed, rolled back",
+            Outcome::RolledBack if check_failed => "check failed, rolled back",
             // Neither ran: what gave was the writing itself, which a checked
             // deploy rolls back the same way.
-            Outcome::RolledBack => "upload failed, rolled back".to_string(),
+            Outcome::RolledBack => "upload failed, rolled back",
             // The case the record is for: the files went out, and the service
             // still runs what it had.
-            Outcome::Partial if restart_failed => "uploaded, restart failed".to_string(),
-            Outcome::Partial if check_failed => "uploaded, check failed".to_string(),
+            Outcome::Partial if restart_failed => "uploaded, restart failed",
+            Outcome::Partial if check_failed => "uploaded, check failed",
             // Writing began and did not finish: part of the build is there.
-            Outcome::Partial => "upload failed part-way".to_string(),
-            Outcome::Failed if self.before.as_ref().is_some_and(|before| !before.ok) => "stopped by the command before it".to_string(),
-            Outcome::Failed => "failed".to_string(),
+            Outcome::Partial => "upload failed part-way",
+            Outcome::Failed if self.before.as_ref().is_some_and(|before| !before.ok) => "stopped by the command before it",
+            Outcome::Failed => "failed",
+        };
+        // However it ended, an older build was being sent.
+        match self.rollback_of {
+            Some(id) => format!("{ended} (rollback to #{id})"),
+            None => ended.to_string(),
         }
     }
 
@@ -549,6 +551,8 @@ mod tests {
         let mut rollback = a_record(8, "/srv/site", Outcome::Deployed, Some("abc"));
         rollback.rollback_of = Some(3);
         assert_eq!(a_view(&rollback).result(), "deployed (rollback to #3)");
+        rollback.outcome = Outcome::RolledBack;
+        assert_eq!(a_view(&rollback).result(), "upload failed, rolled back (rollback to #3)");
         // Nothing of its own failed: the group it went out with did.
         let mut undone = a_record(9, "/srv/site", Outcome::RolledBack, Some("abc"));
         undone.put_back = Some("20261230-120000.tar.gz".into());
