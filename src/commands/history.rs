@@ -221,6 +221,12 @@ impl DeployView {
         }
     }
 
+    /// How long it took; `None` for one that nobody saw the end of, also when
+    /// a restart finished it later.
+    fn took(&self) -> Option<String> {
+        (self.seconds > 0.0).then(|| human_duration(std::time::Duration::from_secs_f64(self.seconds)))
+    }
+
     fn ago(&self) -> String {
         match output::parse_iso8601(&self.at) {
             Some(at) => format!("{} ago", human_span(now().saturating_sub(at))),
@@ -259,7 +265,7 @@ fn table(views: &[DeployView]) -> String {
             view.short_commit(),
             view.files.to_string(),
             human_bytes(view.bytes),
-            human_duration(std::time::Duration::from_secs_f64(view.seconds)),
+            view.took().unwrap_or_else(|| "-".to_string()),
             view.result(),
         ]);
         rows.push(row);
@@ -313,7 +319,9 @@ fn detail(view: &DeployView) -> String {
         _ => {}
     }
     lines.push(format!("  Build:     {}", build.join(" · ")));
-    lines.push(format!("  Took:      {}", human_duration(std::time::Duration::from_secs_f64(view.seconds))));
+    if let Some(took) = view.took() {
+        lines.push(format!("  Took:      {took}"));
+    }
     lines.push(format!("  Result:    {}", view.result()));
     if let Some(check) = &view.check {
         let word = if check.ok { "passed" } else { "failed" };
@@ -548,6 +556,10 @@ mod tests {
             (a_view(&record).result().as_str(), a_view(&record).outcome),
             ("stopped part-way", "interrupted")
         );
+        // Nor how long it went on.
+        assert_eq!(a_view(&record).took().as_deref(), Some("1.2s"));
+        record.millis = 0;
+        assert_eq!(a_view(&record).took(), None);
         let mut rollback = a_record(8, "/srv/site", Outcome::Deployed, Some("abc"));
         rollback.rollback_of = Some(3);
         assert_eq!(a_view(&rollback).result(), "deployed (rollback to #3)");
