@@ -2,6 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
 
+use crate::detached::News;
 use crate::model::{App, Credential, Server, Target};
 use crate::shell::{self, Dialect};
 use crate::ssh::Session;
@@ -925,8 +926,7 @@ pub fn dir_exists(session: &Session, dialect: Dialect, dir: &str) -> bool {
 
 /// Run a path's post-write command in its directory, detached from this
 /// connection where the server allows it (see [`crate::detached`]), and
-/// return its output. `connect` opens a new connection when this one drops;
-/// `progress` hears the newest line of output.
+/// return its output. `connect` opens a new connection when this one drops.
 pub fn restart(
     session: &mut Session,
     dialect: Dialect,
@@ -934,9 +934,9 @@ pub fn restart(
     restart: &str,
     stand_port: Option<u16>,
     connect: &dyn Fn() -> Result<Session>,
-    progress: impl FnMut(&str),
+    news: impl FnMut(News),
 ) -> Result<String> {
-    on_its_own(session, dialect, path, &on_stand(dialect, stand_port, restart), connect, progress)
+    on_its_own(session, dialect, path, &on_stand(dialect, stand_port, restart), connect, news)
 }
 
 /// Run `command` in a path's directory apart from this connection: what a
@@ -947,10 +947,10 @@ pub fn on_its_own(
     path: &crate::model::Path,
     command: &str,
     connect: &dyn Fn() -> Result<Session>,
-    progress: impl FnMut(&str),
+    news: impl FnMut(News),
 ) -> Result<String> {
     check_quotable(dialect, &[&path.dir])?;
-    crate::detached::run(session, dialect, &path.dir, command, connect, progress)
+    crate::detached::run(session, dialect, &path.dir, command, connect, news)
 }
 
 /// Why the backup was refused and the one command that unblocks it.

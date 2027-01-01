@@ -466,6 +466,20 @@ pub enum Command {
         #[arg(long, requires = "list")]
         json: bool,
     },
+    /// Run a path's restart command again and check that the stand works, with nothing built or sent
+    Restart {
+        /// Target name, or an app name to use its target on the bound server
+        target: Option<String>,
+        /// Server to use instead of the target's (without a target: instead of the app's binding)
+        #[arg(short, long)]
+        server: Option<String>,
+        /// Credential for this run only, overriding the target's (the server's when there is no target)
+        #[arg(short = 'C', long)]
+        credential: Option<String>,
+        /// Named path to restart in, overriding the target's (picked on a terminal when there is no target)
+        #[arg(short = 'p', long)]
+        path: Option<String>,
+    },
     /// Show the deploys made from this machine: when, where, which build, and how each ended
     History {
         /// Only the deploys of this target or app, or of a group by the GROUP@PROFILE it went out as

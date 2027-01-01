@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::artifact::{self, Artifact, Plan};
 use crate::cli::DeployFlags;
 use crate::commands::jobs::Placement;
+use crate::detached::News;
 use crate::detached::Remote;
 use crate::envset::FileState;
 use crate::history::{self, Outcome};
@@ -46,7 +47,10 @@ enum Reached {
 
 impl Reached {
     /// What the user has to know about the state they were left in.
-    fn note(self, path: &crate::model::Path) -> Option<String> {
+    ///
+    /// `name` is what `turnout restart` takes, and `left` says that the
+    /// restart was last seen running.
+    fn note(self, path: &crate::model::Path, name: &str, left: bool) -> Option<String> {
         match self {
             Reached::BeforeUpload | Reached::RolledBack => None,
             Reached::Writing => Some(format!(
@@ -55,9 +59,13 @@ impl Reached {
                 path.dir
             )),
             Reached::Uploaded => Some(match &path.restart {
+                Some(_) if left => format!(
+                    "The files are already in {}. `turnout restart {name}` waits for the command to end and asks whether the stand works.",
+                    path.dir
+                ),
                 Some(restart) => format!(
                     "The files are already in {} - only `{restart}` did not finish, so the service is still running what it had.\n\
-                     Re-run it there, or deploy again with --no-build once the cause is fixed.",
+                     `turnout restart {name}` runs it again once the cause is fixed.",
                     path.dir
                 ),
                 None => format!("The files are already in {}; the deploy failed after writing them.", path.dir),
@@ -464,9 +472,22 @@ struct Report<'a> {
     data_from: Option<String>,
     restart: Option<history::Restart>,
     check: Option<history::Check>,
-    /// What to do the moment writing to the stand begins, before the first
-    /// byte of it.
-    begin: Option<Box<dyn FnOnce(&Prior) + 'a>>,
+    /// The name of the restart's run on the server, when it was last seen
+    /// going on and the server could not be reached again.
+    running: Option<String>,
+    /// Told of each step that changes what the history has to say, as it is
+    /// taken: nobody knows yet whether there will be a next one.
+    mark: Option<Box<dyn Fn(Mark) + 'a>>,
+}
+
+/// A step of a deploy its record follows.
+enum Mark<'m> {
+    /// Writing to the stand is about to begin.
+    Writing(&'m Prior),
+    /// Every file of the build is there.
+    Uploaded,
+    /// The restart runs on the server, under this name.
+    Running(&'m str),
 }
 
 /// What there is to say of a deploy before it writes: the path's command, and
@@ -485,7 +506,8 @@ impl Default for Report<'_> {
             data_from: None,
             restart: None,
             check: None,
-            begin: None,
+            running: None,
+            mark: None,
         }
     }
 }
@@ -493,9 +515,20 @@ impl Default for Report<'_> {
 impl Report<'_> {
     /// The next thing the deploy does changes what the stand serves.
     fn writing(&mut self) {
+        if self.reached == Reached::BeforeUpload {
+            self.tell(Mark::Writing(&self.prior));
+        }
         self.reached = Reached::Writing;
-        if let Some(begin) = self.begin.take() {
-            begin(&self.prior);
+    }
+
+    fn uploaded(&mut self) {
+        self.reached = Reached::Uploaded;
+        self.tell(Mark::Uploaded);
+    }
+
+    fn tell(&self, mark: Mark) {
+        if let Some(keep) = &self.mark {
+            keep(mark);
         }
     }
 }
@@ -571,11 +604,18 @@ pub fn ship(target: &Resolved, shipment: &Shipment, options: &Options, means: &M
         held: options.held.clone(),
         at,
     };
-    let begun = std::cell::Cell::new(None);
+    let begun = std::cell::RefCell::new(None);
     let mut report = Report {
         // In the history from here on, not only once it is over: Ctrl+C has
         // no "after", and a stand left half-way has to be known for one.
-        begin: Some(Box::new(|prior| begun.set(entry.begin(prior).ok()))),
+        mark: Some(Box::new(|mark| {
+            let mut begun = begun.borrow_mut();
+            match mark {
+                Mark::Writing(prior) => *begun = entry.begin(prior).ok(),
+                Mark::Uploaded => entry.note(&mut begun, |record| record.uploaded = true),
+                Mark::Running(run) => entry.note(&mut begun, |record| record.running = Some(run.to_string())),
+            }
+        })),
         ..Report::default()
     };
     let result = deploy_over_ssh(target, shipment, options, &mut report, &connect);
@@ -604,7 +644,14 @@ pub fn ship(target: &Resolved, shipment: &Shipment, options: &Options, means: &M
             Err(err)
         }
     };
-    let note = result.is_err().then(|| report.reached.note(&target.path)).flatten();
+    let note = result
+        .is_err()
+        .then(|| {
+            report
+                .reached
+                .note(&target.path, target.target.as_deref().unwrap_or(&app.name), report.running.is_some())
+        })
+        .flatten();
     Shipped { id, outcome, result, note }
 }
 
@@ -678,6 +725,15 @@ impl Entry<'_> {
         Ok(record)
     }
 
+    /// Add what has happened since to the record begun for it. Best-effort,
+    /// like the record itself: a deploy does not fail over its own history.
+    fn note(&self, begun: &mut Option<history::Record>, what: impl FnOnce(&mut history::Record)) {
+        if let Some(record) = begun {
+            what(record);
+            let _ = self.store.amend(record);
+        }
+    }
+
     /// Say how it ended - over the record begun for it, or in one of its own
     /// when nothing was written. Returns its number.
     fn finish(&self, begun: Option<history::Record>, report: &Report, outcome: Outcome, took: Duration, error: Option<&anyhow::Error>) -> Option<u64> {
@@ -687,6 +743,8 @@ impl Entry<'_> {
             record.error = error.map(|err| history::brief(&format!("{err:#}")));
             (record.before, record.data_copy) = (report.prior.before.clone(), report.prior.data.clone());
             record.data_from = report.data_from.clone();
+            record.uploaded = outcome.wrote() && matches!(report.reached, Reached::Uploaded | Reached::Refilling);
+            record.running = report.running.clone().filter(|_| outcome.wrote());
             record.restart = report.restart.clone();
             record.check = report.check.clone();
             match &begun {
@@ -746,8 +804,11 @@ impl Entry<'_> {
             before: None,
             data_copy: None,
             data_from: None,
+            uploaded: false,
             restart: None,
             check: None,
+            running: None,
+            restarts: Vec::new(),
             build,
             rollback_of: shipment.rollback_of,
             group: shipment.group.clone(),
@@ -1005,7 +1066,7 @@ fn deploy_over_ssh(target: &Resolved, shipment: &Shipment, options: &Options, re
             };
         }
     };
-    report.reached = Reached::Uploaded;
+    report.uploaded();
 
     let refilled = match &shipment.data {
         Some(copy) => {
@@ -1022,8 +1083,9 @@ fn deploy_over_ssh(target: &Resolved, shipment: &Shipment, options: &Options, re
         // is still running what it had.
         _ if refilled.is_err() => refilled,
         Some(restart) => {
-            let result = run_restart(&mut session, dialect, path, restart, target.stand_port, connect);
+            let result = run_restart(&mut session, dialect, target, restart, connect, &mut |run| report.tell(Mark::Running(run)));
             report.restart = Some(history::Restart::new(restart, &result));
+            report.running = result.as_ref().err().and_then(left_running);
             result.map(|_| ())
         }
         None => Ok(()),
@@ -1037,28 +1099,9 @@ fn deploy_over_ssh(target: &Resolved, shipment: &Shipment, options: &Options, re
     // as much a failed deploy as a check that does not pass.
     let verdict = match restarted {
         Ok(()) => {
-            let step = Step::start(format!("Checking {} ...", check.describe(&target.address)));
-            match wait_healthy(check, target, &session, dialect, |answer| {
-                step.update(format!("Checking {} - {answer}", check.describe(&target.address)))
-            }) {
-                Ok(answer) => {
-                    step.done(format!("Healthy: {} - {answer}", check.describe(&target.address)));
-                    report.check = Some(history::Check { ok: true, answer });
-                    Ok(())
-                }
-                Err(last) => {
-                    step.clear();
-                    report.check = Some(history::Check {
-                        ok: false,
-                        answer: last.clone(),
-                    });
-                    Err(format!(
-                        "the health check failed: {} {last} after {}s of asking",
-                        check.describe(&target.address),
-                        check.wait().as_secs()
-                    ))
-                }
-            }
+            let (answer, verdict) = ask_health(check, target, &session, dialect);
+            report.check = Some(answer);
+            verdict
         }
         Err(err) => Err(format!("{err:#}")),
     };
@@ -1425,20 +1468,50 @@ pub(crate) fn back_up(session: &Session, dialect: Dialect, dir: &str, kept: Kept
     Ok(Some(name))
 }
 
+/// Ask the stand whether it works until it does or the check's wait runs out:
+/// its answer for the record, and the sentence that says a failed check.
+pub fn ask_health(check: &HealthCheck, target: &Resolved, session: &Session, dialect: Dialect) -> (history::Check, Result<(), String>) {
+    let asked = check.describe(&target.address);
+    let step = Step::start(format!("Checking {asked} ..."));
+    match wait_healthy(check, target, session, dialect, |answer| step.update(format!("Checking {asked} - {answer}"))) {
+        Ok(answer) => {
+            step.done(format!("Healthy: {asked} - {answer}"));
+            (history::Check { ok: true, answer }, Ok(()))
+        }
+        Err(last) => {
+            step.clear();
+            let failed = format!("the health check failed: {asked} {last} after {}s of asking", check.wait().as_secs());
+            (history::Check { ok: false, answer: last }, Err(failed))
+        }
+    }
+}
+
+/// The run `err` says was left going on the server.
+pub fn left_running(err: &anyhow::Error) -> Option<String> {
+    err.downcast_ref::<crate::detached::LeftRunning>().map(|left| left.run.clone())
+}
+
 /// Run the path's post-write command, with its newest line beside the
-/// spinner; returns what it printed.
-fn run_restart(
+/// spinner; returns what it printed. `started` hears the name of its run on
+/// the server.
+pub fn run_restart(
     session: &mut Session,
     dialect: Dialect,
-    path: &crate::model::Path,
+    target: &Resolved,
     restart: &str,
-    stand_port: Option<u16>,
     connect: &dyn Fn() -> Result<Session>,
+    started: &mut dyn FnMut(&str),
 ) -> Result<String> {
     let step = Step::start(format!("Running: {restart}"));
-    let output = remote::restart(session, dialect, path, restart, stand_port, connect, |line| {
-        step.update(format!("Running: {restart} · {line}"))
+    let output = remote::restart(session, dialect, &target.path, restart, target.stand_port, connect, |news| match news {
+        News::Started(run) => started(run),
+        News::Line(line) => step.update(format!("Running: {restart} · {line}")),
     });
+    finish_restart(step, restart, output)
+}
+
+/// Close the step of a restart, and print what the command said.
+pub fn finish_restart(step: Step, restart: &str, output: Result<String>) -> Result<String> {
     let output = match output {
         Ok(output) => output,
         Err(err) => {
@@ -1483,7 +1556,7 @@ fn roll_back(
         stand_data::put_back(session, dialect, target, copy, connect)?;
     }
     if let Some(restart) = &path.restart {
-        run_restart(session, dialect, path, restart, target.stand_port, connect)?;
+        run_restart(session, dialect, target, restart, connect, &mut |_| {})?;
     }
     let Some(check) = &target.health else {
         return Ok("restored".to_string());
@@ -1805,13 +1878,20 @@ pub(crate) mod tests {
     /// find out was to log in. The failure has to name the state it left.
     #[test]
     fn a_failure_after_the_upload_says_the_files_are_already_there() {
-        let note = Reached::Uploaded.note(&a_path(Some("docker compose up -d"))).expect("a note");
+        let note = Reached::Uploaded
+            .note(&a_path(Some("docker compose up -d")), "site-prod", false)
+            .expect("a note");
         assert!(note.contains("/var/www/site"), "it must name where the files landed: {note}");
         assert!(note.contains("docker compose up -d"), "and which command did not finish: {note}");
         assert!(
             note.contains("still running what it had"),
             "the point is that the service did not pick them up: {note}"
         );
+        assert!(note.contains("`turnout restart site-prod`"), "and what finishes the job: {note}");
+        let left = Reached::Uploaded
+            .note(&a_path(Some("docker compose up -d")), "site-prod", true)
+            .expect("a note");
+        assert!(left.contains("waits for the command") && !left.contains("did not finish"), "{left}");
     }
 
     /// Without a post-write command there is nothing half-done to explain, but
@@ -1819,7 +1899,7 @@ pub(crate) mod tests {
     /// between "nothing happened" and "something did".
     #[test]
     fn a_failure_after_the_upload_reports_even_without_a_restart() {
-        let note = Reached::Uploaded.note(&a_path(None)).expect("a note");
+        let note = Reached::Uploaded.note(&a_path(None), "site-prod", false).expect("a note");
         assert!(note.contains("/var/www/site"), "{note}");
         assert!(!note.contains("did not finish"), "there was no command to not finish: {note}");
     }
@@ -1829,9 +1909,13 @@ pub(crate) mod tests {
     /// one that was rolled back: its own error says what it left.
     #[test]
     fn a_failure_before_the_upload_claims_nothing() {
-        assert!(Reached::BeforeUpload.note(&a_path(Some("systemctl restart site"))).is_none());
-        assert!(Reached::BeforeUpload.note(&a_path(None)).is_none());
-        assert!(Reached::RolledBack.note(&a_path(Some("systemctl restart site"))).is_none());
+        assert!(
+            Reached::BeforeUpload
+                .note(&a_path(Some("systemctl restart site")), "site-prod", false)
+                .is_none()
+        );
+        assert!(Reached::BeforeUpload.note(&a_path(None), "site-prod", false).is_none());
+        assert!(Reached::RolledBack.note(&a_path(Some("systemctl restart site")), "site-prod", false).is_none());
     }
 
     #[test]
@@ -2227,7 +2311,12 @@ pub(crate) mod tests {
             let mut report = Report::default();
             deploy_over_ssh(&unchecked, &Shipment::of(&second), &options, &mut report, &connect).unwrap_err();
             assert!(report.reached == Reached::Writing, "no_archive={no_archive}");
-            assert!(report.reached.note(&unchecked.path).is_some_and(|note| note.contains("part of this build")));
+            assert!(
+                report
+                    .reached
+                    .note(&unchecked.path, "site-prod", false)
+                    .is_some_and(|note| note.contains("part of this build"))
+            );
         }
     }
 

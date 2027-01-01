@@ -105,8 +105,12 @@ pub struct DeployView {
     pub data_copy: Option<String>,
     /// The copy of the data this deploy put back.
     pub data_from: Option<String>,
+    /// Every file of the build is on the stand, whatever came after.
+    pub uploaded: bool,
     pub restart: Option<Restart>,
     pub check: Option<Check>,
+    /// The restarts by `turnout restart` since, oldest first.
+    pub restarts: Vec<history::Restarted>,
     /// The deploy whose build this one sent again.
     pub rollback_of: Option<u64>,
     /// The group it went out with, as `GROUP@PROFILE`.
@@ -145,8 +149,10 @@ fn view(store: &history::Store, record: &Record) -> DeployView {
         before: record.before.clone(),
         data_copy: record.data_copy.clone(),
         data_from: record.data_from.clone(),
+        uploaded: record.arrived() || matches!(record.outcome, Outcome::Deployed),
         restart: record.restart.clone(),
         check: record.check.clone(),
+        restarts: record.restarts.clone(),
         rollback_of: record.rollback_of,
         group: record.group.clone(),
         undone_by: record.undone_by,
@@ -189,8 +195,9 @@ impl DeployView {
         }
         match self.kind {
             Outcome::Begun if self.outcome == "under_way" => "under way".to_string(),
-            // Nothing came back to say how it ended: the stand holds part of
-            // this build, or all of it and no restart.
+            // Nothing came back to say how it ended: the stand holds all of
+            // this build and nobody saw the restart through, or part of it.
+            Outcome::Begun if self.uploaded => "uploaded, then stopped".to_string(),
             Outcome::Begun => "stopped part-way".to_string(),
             Outcome::Deployed => match self.rollback_of {
                 Some(id) => format!("deployed (rollback to #{id})"),
@@ -324,6 +331,22 @@ fn detail(view: &DeployView) -> String {
     }
     if let Some(restart) = &view.restart {
         lines.extend(command_lines("Restart:", restart));
+    }
+    for again in &view.restarts {
+        let check = again.check.as_ref().map(|check| {
+            let word = if check.ok { "passed" } else { "failed" };
+            format!(", check {word} - {}", check.answer)
+        });
+        let word = if again.restart.ok { "ran" } else { "failed" };
+        lines.push(format!(
+            "  Again:     {} ({word}) at {}{}",
+            again.restart.command,
+            again.at,
+            check.unwrap_or_default()
+        ));
+        if !again.restart.ok {
+            lines.push(format!("    {}", indent(again.restart.output.trim_end(), "    ")));
+        }
     }
     lines.join("\n")
 }

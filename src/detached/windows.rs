@@ -95,7 +95,8 @@ const POLL_TICKS: u32 = 20;
 /// output, and otherwise after four seconds. The process is the one whose
 /// number *and* start time the launch kept: Windows gives a number away again
 /// as soon as it is free. One whose start time may not be read counts as
-/// there.
+/// there. How long the server has been up is the performance counter's word,
+/// which starts from nothing with the system and runs on while it sleeps.
 pub fn poll_command(run: &Run, offset: u64) -> String {
     powershell(&format!(
         r#"$f = {base}
@@ -116,6 +117,7 @@ if ($i -ge {POLL_TICKS} -or ($i -ge 2 -and $log.Length -gt {offset})) {{ $s = 'r
 Start-Sleep -Milliseconds 200
 }}
 $o = [Console]::OpenStandardOutput()
+if ('gone', 'absent' -contains $s) {{ $s += ' ' + [math]::Floor([Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency) }}
 $b = [Text.Encoding]::ASCII.GetBytes("$s`n"); $o.Write($b, 0, $b.Length)
 if (-not $log) {{ $log = [IO.File]::Open("$f.log", 'Open', 'Read', 'ReadWrite, Delete') }}
 if ($log) {{ [void]$log.Seek({offset}, 'Begin'); $log.CopyTo($o) }}
@@ -124,9 +126,14 @@ if ($log) {{ [void]$log.Seek({offset}, 'Begin'); $log.CopyTo($o) }}
     ))
 }
 
-/// The command that removes a finished run's files.
+/// The command that removes a finished run's files, and those of runs nobody
+/// came back for: whose log was last written to before yesterday.
 pub fn forget_command(run: &Run) -> String {
-    format!("(del /f /q \"%USERPROFILE%\\.turnout\\runs\\{}.*\" >nul 2>&1 & (call ))", run.id)
+    let runs = "%USERPROFILE%\\.turnout\\runs";
+    format!(
+        "(del /f /q \"{runs}\\{}.*\" >nul 2>&1 & forfiles /p \"{runs}\" /m *.log /d -2 /c \"cmd /c del /f /q @fname.*\" >nul 2>&1 & (call ))",
+        run.id
+    )
 }
 
 /// The log, as a person types it.

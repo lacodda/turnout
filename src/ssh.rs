@@ -986,6 +986,8 @@ pub(crate) mod tests {
         /// How many bytes of a file SFTP takes before it refuses to write;
         /// unlimited until a test says otherwise.
         write_limit: Arc<AtomicU64>,
+        /// How many commands have been answered.
+        commands: Arc<AtomicUsize>,
         /// Whether the stand forwards TCP (`direct-tcpip`), as sshd does
         /// unless `AllowTcpForwarding no` says otherwise.
         forwarding: Arc<AtomicBool>,
@@ -1055,11 +1057,19 @@ pub(crate) mod tests {
 
         fn spawn_full(passwords_accepted: bool, authorized: Option<russh::keys::PublicKey>, answers: Answers) -> Self {
             let root = tempfile::tempdir().expect("a scratch directory for the SFTP root");
+            // A Windows home without it has no local application data, and
+            // PowerShell then keeps its module cache in the current directory:
+            // the repository, in a test.
+            if cfg!(windows) && !matches!(answers, Answers::ByItself) {
+                std::fs::create_dir_all(root.path().join("AppData").join("Local")).expect("the account's own data directory");
+            }
             let subsystem_opens = Arc::new(AtomicUsize::new(0));
             let served_root = root.path().to_path_buf();
             let served_opens = subsystem_opens.clone();
             let write_limit = Arc::new(AtomicU64::new(u64::MAX));
             let served_limit = write_limit.clone();
+            let commands = Arc::new(AtomicUsize::new(0));
+            let served_commands = commands.clone();
             let forwarding = Arc::new(AtomicBool::new(true));
             let served_forwarding = forwarding.clone();
             let (report, learn) = mpsc::channel();
@@ -1091,6 +1101,7 @@ pub(crate) mod tests {
                         root: served_root,
                         subsystem_opens: served_opens,
                         write_limit: served_limit,
+                        commands: served_commands,
                         forwarding: served_forwarding,
                         passwords_accepted,
                         authorized,
@@ -1105,6 +1116,7 @@ pub(crate) mod tests {
                 root,
                 subsystem_opens,
                 write_limit,
+                commands,
                 forwarding,
                 powershell: answers == Answers::PowerShell,
             }
@@ -1119,6 +1131,11 @@ pub(crate) mod tests {
         /// The stand's port on the loopback.
         pub(crate) fn port(&self) -> u16 {
             self.port
+        }
+
+        /// How many commands the stand has answered so far.
+        pub(crate) fn commands(&self) -> usize {
+            self.commands.load(Ordering::SeqCst)
         }
 
         /// From now on, refuse an SFTP write that would take a file past
@@ -1182,6 +1199,7 @@ pub(crate) mod tests {
         root: PathBuf,
         subsystem_opens: Arc<AtomicUsize>,
         write_limit: Arc<AtomicU64>,
+        commands: Arc<AtomicUsize>,
         forwarding: Arc<AtomicBool>,
         passwords_accepted: bool,
         /// When set, the only public key this stand accepts.
@@ -1197,6 +1215,7 @@ pub(crate) mod tests {
                 root: self.root.clone(),
                 subsystem_opens: self.subsystem_opens.clone(),
                 write_limit: self.write_limit.clone(),
+                commands: self.commands.clone(),
                 forwarding: self.forwarding.clone(),
                 channels: HashMap::new(),
                 passwords_accepted: self.passwords_accepted,
@@ -1210,6 +1229,7 @@ pub(crate) mod tests {
         root: PathBuf,
         subsystem_opens: Arc<AtomicUsize>,
         write_limit: Arc<AtomicU64>,
+        commands: Arc<AtomicUsize>,
         forwarding: Arc<AtomicBool>,
         channels: HashMap<ChannelId, ServerChannel<ServerMsg>>,
         passwords_accepted: bool,
@@ -1313,6 +1333,7 @@ pub(crate) mod tests {
                     .env("USERPROFILE", &self.root)
                     .stdin(std::process::Stdio::null())
                     .output()?;
+                self.commands.fetch_add(1, Ordering::SeqCst);
                 session.data(channel, output.stdout)?;
                 if !output.stderr.is_empty() {
                     session.extended_data(channel, 1, output.stderr)?;

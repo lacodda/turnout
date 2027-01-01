@@ -285,14 +285,7 @@ pub fn restore(target_name: Option<String>, overrides: remote::Overrides, from: 
         // deploy directory, and detached from this connection. Until v0.24 a
         // restore ran it in the home directory, which a deploy stopped doing
         // in v0.11.
-        let step = Step::start(format!("Running: {restart}"));
-        let output = remote::restart(&mut session, dialect, &target.path, restart, target.stand_port, &connect, |line| {
-            step.update(format!("Running: {restart} · {line}"))
-        })?;
-        step.done(format!("Restarted: {restart}"));
-        if !output.trim().is_empty() {
-            println!("{}", output.trim_end());
-        }
+        crate::commands::deploy::run_restart(&mut session, dialect, &target, restart, &connect, &mut |_| {})?;
     }
     if fresh.is_some() {
         keep_only(&session, dialect, &target);

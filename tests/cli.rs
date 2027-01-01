@@ -5874,6 +5874,8 @@ fn history_lists_shows_and_compares_deploys() {
     assert_eq!(json[1]["restart"]["ok"], false);
     assert_eq!(json[0]["build_kept"], false);
     assert!(json[2]["commit"].is_null() && json[2]["rollback_of"].is_null(), "every key, always: {json:#}");
+    assert_eq!(json[1]["uploaded"], true, "a restart was tried, so the files were there: {json:#}");
+    assert_eq!(json[1]["restarts"], serde_json::json!([]));
 
     turnout(dir.path())
         .args(["history", "--diff", "1", "2"])
@@ -5895,6 +5897,64 @@ fn history_lists_shows_and_compares_deploys() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("no deploy #9"));
+}
+
+/// A stopped deploy whose files had all arrived reads as that and not as a
+/// stand in pieces, and the restarts since are told beside the deploy's own.
+#[test]
+fn history_tells_the_restarts_of_a_deploy() {
+    let (dir, _project) = workspace();
+    let mut stopped = a_deploy(1, "begun", None);
+    stopped["uploaded"] = serde_json::json!(true);
+    write_deploy(dir.path(), stopped);
+    let mut finished = a_deploy(2, "deployed", None);
+    finished["restart"] = serde_json::json!({"command": "make up", "ok": false, "output": "no space left"});
+    finished["restarts"] = serde_json::json!([
+        {"at": "2026-10-16T09:20:00Z", "restart": {"command": "make up", "ok": false, "output": "still no space left"}},
+        {"at": "2026-10-16T09:30:00Z", "restart": {"command": "make up", "ok": true, "output": ""}, "check": {"ok": true, "answer": "200"}},
+    ]);
+    write_deploy(dir.path(), finished);
+    turnout(dir.path())
+        .arg("history")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("uploaded, then stopped"));
+    turnout(dir.path()).args(["history", "--show", "2"]).assert().success().stdout(
+        predicate::str::contains("Again:     make up (failed) at 2026-10-16T09:20:00Z\n    still no space left")
+            .and(predicate::str::contains("Again:     make up (ran) at 2026-10-16T09:30:00Z, check passed - 200")),
+    );
+}
+
+/// A restart is refused before a server is dialled when the path names no
+/// command, or when a deploy to the same place is on its way.
+#[test]
+fn restart_says_why_it_cannot() {
+    let (dir, project) = workspace();
+    add_staging(dir.path());
+    add_path(dir.path());
+    add_credential(dir.path());
+    turnout(dir.path()).args(["app", "add", "myapp", "--path"]).arg(&project).assert().success();
+    turnout(dir.path())
+        .args([
+            "target",
+            "add",
+            "--app",
+            "myapp",
+            "--server",
+            "staging",
+            "--credential",
+            "deploy",
+            "--path",
+            "wwwroot",
+        ])
+        .assert()
+        .success();
+    turnout(dir.path()).args(["path", "edit", "wwwroot", "--restart", ""]).assert().success();
+    turnout(dir.path())
+        .args(["restart", "myapp-staging"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("turnout path edit wwwroot --restart CMD"));
 }
 
 /// Every reason a rollback cannot send a build is said before a server is

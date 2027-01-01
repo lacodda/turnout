@@ -262,6 +262,20 @@ fn main() {
                 ..Default::default()
             },
         ),
+        cli::Command::Restart {
+            target,
+            server,
+            credential,
+            path,
+        } => commands::restart::run(
+            target,
+            remote::Overrides {
+                server,
+                credential,
+                path,
+                ..Default::default()
+            },
+        ),
         cli::Command::History {
             name,
             limit,

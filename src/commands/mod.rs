@@ -24,6 +24,7 @@ pub mod pass;
 pub mod path;
 pub mod remote_exec;
 pub mod report;
+pub mod restart;
 pub mod rollback;
 pub mod self_update;
 pub mod server;

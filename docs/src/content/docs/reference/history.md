@@ -47,7 +47,8 @@ Oldest first, so the newest deploy is the line above your prompt. A name narrows
 | `check failed, rolled back` / `restart failed, rolled back` / `upload failed, rolled back` | What it ran before - the deploy [put it back](/turnout/reference/deploy/#health-check-and-rollback) |
 | `rolled back with #14` | What it ran before - the deploy itself went through, and #14, of the [same group](/turnout/reference/consist/), did not |
 | `uploaded, restart failed` | The **old** service on the **new** files: they went out, and the post-write command did not finish |
-| `stopped part-way` | Part of this build beside part of the one before, or all of it with the old service still running: turnout was stopped - Ctrl+C, a lost connection to its terminal - and nobody was left to say how it ended. [`rollback`](/turnout/reference/rollback/) goes back to what ran before, a new deploy goes on |
+| `uploaded, then stopped` | The files of this build: turnout was stopped - Ctrl+C, a lost connection to its terminal - after the last of them, and nobody was left to say how the restart went. [`restart`](/turnout/reference/restart/) finds out, and finishes the deploy |
+| `stopped part-way` | Part of this build beside part of the one before: turnout was stopped while it was writing. [`rollback`](/turnout/reference/rollback/) goes back to what ran before, a new deploy goes on |
 | `under way` | It is being deployed this very moment, by another turnout |
 | `taken back to 20261230-120000.tar.gz` | What it ran before - [`rollback --group`](/turnout/reference/rollback/#a-whole-group) put that backup back |
 | `upload failed part-way` | Part of this build beside part of the one before: writing began - the upload, the unpacking, `--clear` - and did not finish, with no check to roll back by |
@@ -84,6 +85,8 @@ A deploy of a build type says so first on the `Build:` line - `the next build ·
 A deploy that went out with a [group](/turnout/reference/consist/) has a `Group:` line naming it, with the number of the first deploy of that run.
 
 The restart's last 100 lines are kept - the same lines the deploy showed, there when you come back to find out why the stand did not change. `#14` works as well as `14`.
+
+Restarts by [`turnout restart`](/turnout/reference/restart/) since then follow as `Again:` lines, with the time and the check's answer - `restarts` in `--json`, where `uploaded` says whether every file of the build is on the stand.
 
 ## The commits between two deploys
 

@@ -508,37 +508,54 @@ fn a_restart_outlives_the_connection_that_started_it() {
             child
         };
 
-        // What an earlier pass left when its turnout was killed below: Windows
-        // gives the number of a process away again, so a name with this one's
-        // in it can be older than this test.
-        let names = || -> Vec<String> {
-            std::fs::read_dir(&runs)
-                .map(|entries| entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect())
-                .unwrap_or_default()
+        // The name of the restart's run is in the deploy's record for as long
+        // as nobody has seen it end: the other tests restart things as the
+        // same account, so the directory alone does not say whose is whose.
+        let record = || -> serde_json::Value {
+            let newest = std::fs::read_dir(data.join("deploys"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|kind| kind == "json"))
+                .max()
+                .unwrap();
+            serde_json::from_str(&std::fs::read_to_string(newest).unwrap()).unwrap()
         };
-        let before = names();
+        let running = || -> String {
+            wait_until("the run's name in the record", 30, || record()["running"].is_string());
+            record()["running"].as_str().unwrap().to_string()
+        };
+        let left = |run: &str| -> Vec<String> {
+            std::fs::read_dir(&runs)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with(run))
+                .collect()
+        };
 
         // The network goes for a moment: turnout dials again, reads on, and
         // the deploy ends as if nothing had been.
         let child = deploy();
-        assert!(!ended.exists(), "the restart was over before the connection was cut");
+        let run = running();
+        assert!(!left(&run).is_empty() && !ended.exists(), "the restart was over before the connection was cut");
         tear.cut(lacodda_tear::Cut::Now);
-        // A run is named by the process that started it: the other tests
-        // restart things as the same account.
-        let ours = format!("-{}-", child.id());
         let output = child.wait_with_output().unwrap();
         let said = printed(&output);
         assert!(output.status.success(), "{credential}: {said}");
         assert!(ended.exists(), "{credential}: turnout did not wait for the restart: {said}");
-        let left: Vec<String> = names().into_iter().filter(|name| name.contains(&ours) && !before.contains(name)).collect();
-        assert!(left.is_empty(), "{credential}: a finished run leaves nothing behind: {left:?}");
+        assert!(left(&run).is_empty(), "{credential}: a finished run leaves nothing behind: {:?}", left(&run));
+        assert!(record()["running"].is_null(), "{:#}", record());
 
-        // This side goes for good, as with a closed laptop.
+        // This side goes for good, as with a closed laptop: the restart runs
+        // on, and `turnout restart` waits for that one.
         let mut child = deploy();
+        let run = running();
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(!ended.exists(), "the restart was over before turnout was killed");
-        wait_until(&format!("{credential}: the end of the restart"), 40, || ended.exists());
+        let said = ok(data, &["restart", &target]);
+        assert!(ended.exists() && said.contains("step two"), "{credential}: {said}");
+        assert!(left(&run).is_empty(), "{credential}: another one was started over it: {:?}", left(&run));
+        assert_eq!(record()["outcome"], "deployed", "{credential}: {:#}", record());
     }
 }
 

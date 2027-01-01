@@ -14,6 +14,7 @@
 
 use anyhow::{Context, Result, bail};
 
+use crate::detached::News;
 use crate::progress::{self, Step};
 use crate::remote::{self, Resolved};
 use crate::shell::Dialect;
@@ -107,8 +108,10 @@ pub fn take(
     let name = copy_with(&archive);
     let step = Step::start(format!("Before writing: {command}"));
     remote::exec(session, &dialect.mkdir_p(&backups)).with_context(|| format!("cannot create {backups}, where the copy of the data goes"))?;
-    let ran = remote::on_its_own(session, dialect, &target.path, &with_place(dialect, target, &name, command), connect, |line| {
-        step.update(format!("Before writing: {command} · {line}"))
+    let ran = remote::on_its_own(session, dialect, &target.path, &with_place(dialect, target, &name, command), connect, |news| {
+        if let News::Line(line) = news {
+            step.update(format!("Before writing: {command} · {line}"));
+        }
     });
     let ran = ran.and_then(|output| Ok((output, look(session, target, &name)?)));
     let (output, left) = match ran {
@@ -173,8 +176,10 @@ pub fn put_back(session: &mut Session, dialect: Dialect, target: &Resolved, name
         bail!("{}", no_way_back(&target.path));
     };
     let step = Step::start(format!("Putting the data back from {name}: {command}"));
-    let ran = remote::on_its_own(session, dialect, &target.path, &with_place(dialect, target, name, command), connect, |line| {
-        step.update(format!("Putting the data back from {name}: {command} · {line}"))
+    let ran = remote::on_its_own(session, dialect, &target.path, &with_place(dialect, target, name, command), connect, |news| {
+        if let News::Line(line) = news {
+            step.update(format!("Putting the data back from {name}: {command} · {line}"));
+        }
     });
     match ran {
         Ok(output) => {

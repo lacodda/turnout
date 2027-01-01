@@ -133,6 +133,25 @@ pub struct Check {
     pub answer: String,
 }
 
+/// A stand restarted after its deploy, with nothing sent.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Restarted {
+    /// When, UTC.
+    pub at: String,
+    pub restart: Restart,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Check>,
+}
+
+impl Restarted {
+    pub fn ok(&self) -> bool {
+        self.restart.ok && self.check.as_ref().is_none_or(|check| check.ok)
+    }
+}
+
+/// How many of a deploy's restarts its record keeps: the newest.
+const KEEP_RESTARTS: usize = 10;
+
 /// The turnout that made a deploy, known again by its birth and not by its
 /// number alone (`process`).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,10 +215,24 @@ pub struct Record {
     /// The copy this deploy put back: a rollback with the data (v1.11.0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_from: Option<String>,
+    /// Every file of the build is on the stand: what a deploy that did not
+    /// get through lacks is the restart or the check, and not files (v1.11.0;
+    /// see [`Record::arrived`] for the records before it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uploaded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart: Option<Restart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<Check>,
+    /// The name of the restart's run on the server, for as long as nobody has
+    /// seen it end: turnout was stopped while it ran, or lost the server
+    /// (v1.11.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<String>,
+    /// The restarts of this build by `turnout restart`, oldest first
+    /// (v1.11.0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restarts: Vec<Restarted>,
     /// SHA-256 of the build's archive, kept under `builds/` while it is among
     /// the stand's recent ones; only a deploy that wrote files has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,6 +278,25 @@ impl Record {
     /// Whether another turnout is writing to the stand this very moment.
     pub fn under_way(&self) -> bool {
         self.outcome == Outcome::Begun && self.maker.is_some_and(Maker::elsewhere)
+    }
+
+    /// Whether every file of its build reached the stand. Before v1.11 only
+    /// what came after says so: a restart or a check that ran.
+    pub fn arrived(&self) -> bool {
+        self.uploaded || self.restart.is_some() || self.check.is_some()
+    }
+
+    /// Keep a restart of this build. One that worked finishes a deploy whose
+    /// files had all arrived: what it lacked was this.
+    pub fn restarted(&mut self, restarted: Restarted) {
+        self.running = None;
+        if restarted.ok() && self.arrived() && matches!(self.outcome, Outcome::Partial | Outcome::Begun) {
+            self.outcome = Outcome::Deployed;
+            self.error = None;
+        }
+        self.restarts.push(restarted);
+        let extra = self.restarts.len().saturating_sub(KEEP_RESTARTS);
+        self.restarts.drain(..extra);
     }
 
     /// Whether this deploy went to the stand `server` + `dir`.
@@ -718,8 +770,11 @@ pub(crate) mod tests {
             before: None,
             data_copy: None,
             data_from: None,
+            uploaded: false,
             restart: None,
             check: None,
+            running: None,
+            restarts: Vec::new(),
             build: build.map(str::to_string),
             rollback_of: None,
             group: None,

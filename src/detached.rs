@@ -23,8 +23,7 @@
 
 mod windows;
 
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
 
@@ -38,7 +37,10 @@ const RUNS: &str = ".turnout/runs";
 
 /// How long turnout keeps dialling a server that dropped mid-run. A test
 /// cannot wait a minute to watch it give up.
-const REDIAL_FOR: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(60) };
+///
+/// Long enough for a small server to start again: a Raspberry Pi that reset in
+/// the middle of an image build takes a minute or two.
+const REDIAL_FOR: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(180) };
 const REDIAL_EVERY: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(3) };
 
 /// What runs a remote command: a live session, or in tests one that can be
@@ -61,15 +63,26 @@ struct Run {
 }
 
 impl Run {
-    /// A name no other run of this or another turnout takes: the time, this
-    /// process, and a count within it - a deploy that rolls back starts two.
+    /// A name no other run takes: the time, and a number drawn for it. Up to
+    /// v1.10 the number was this process's, which the system gives to another
+    /// one day: a turnout killed mid-restart left files a later one with its
+    /// number would have read as its own.
     fn new() -> Self {
-        static COUNT: AtomicU32 = AtomicU32::new(0);
         let stamp = crate::remote::backup_name();
-        let stamp = stamp.trim_end_matches(".tar.gz");
+        let stamp = stamp.trim_end_matches(crate::remote::ARCHIVE);
         Self {
-            id: format!("{stamp}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)),
+            id: format!("{stamp}-{:08x}", rand::random::<u32>()),
         }
+    }
+
+    /// How long ago it was started, by the clock of the machine that started
+    /// it; `None` for a name that says no time.
+    fn age(&self) -> Option<Duration> {
+        let stamp = self.id.get(..15).filter(|stamp| crate::remote::is_stamp(stamp))?;
+        let (date, time) = stamp.split_once('-')?;
+        let at = format!("{}-{}-{}T{}:{}:{}Z", &date[..4], &date[4..6], &date[6..], &time[..2], &time[2..4], &time[4..]);
+        let started = UNIX_EPOCH + Duration::from_secs(crate::output::parse_iso8601(&at)?);
+        SystemTime::now().duration_since(started).ok()
     }
 
     /// The run's files without their extension, as the shell spells it.
@@ -137,8 +150,18 @@ fn launch_command(run: &Run, dir: &str, command: &str) -> String {
     format!("sh -c {}", posix.quote(&script))
 }
 
+/// How long the server has been up, in whole seconds, as the value of `u`:
+/// empty where neither Linux's file nor the BSDs' (macOS's) word is there.
+const UPTIME: &str = "u=$(cut -d. -f1 /proc/uptime 2>/dev/null); \
+     [ -n \"$u\" ] || { b=$(sysctl -n kern.boottime 2>/dev/null | sed 's/^[^0-9]*\\([0-9]*\\).*/\\1/'); [ -z \"$b\" ] || u=$(($(date +%s) - b)); }";
+
 /// The command that reports on a run: `exit=N`, `running` or `gone` on the
 /// first line, then the log from byte `offset` on.
+///
+/// `gone` and `absent` come with how long the server has been up: less than
+/// the run is old means it was started again in between, and took the run with
+/// it ([`State::Rebooted`]). No clock of the server's is asked, which
+/// on a board without a battery is wrong right after the start.
 ///
 /// The code is read before the log: a run that ends between the two reads is
 /// reported as running, and its last output comes with the next poll - the
@@ -159,12 +182,12 @@ fn launch_command(run: &Run, dir: &str, command: &str) -> String {
 /// cut short can leave.
 fn poll_command(run: &Run, offset: u64) -> String {
     let script = format!(
-        "f={base}; p=$(cat \"$f.pid\" 2>/dev/null); \
+        "f={base}; p=$(cat \"$f.pid\" 2>/dev/null); {UPTIME}; \
          if [ -f \"$f.code\" ]; then echo \"exit=$(cat \"$f.code\")\"; \
          elif [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null && {{ a=$(ps -p \"$p\" -o args= 2>/dev/null) || a={id}; case \"$a\" in *{id}*) true;; *) false;; esac; }}; then echo running; \
          elif [ -f \"$f.code\" ]; then echo \"exit=$(cat \"$f.code\")\"; \
-         elif [ ! -f \"$f.log\" ]; then echo absent; \
-         else echo gone; fi; \
+         elif [ ! -f \"$f.log\" ]; then echo \"absent $u\"; \
+         else echo \"gone $u\"; fi; \
          tail -c +{from} \"$f.log\" 2>/dev/null; exit 0",
         base = run.base(),
         id = run.id,
@@ -173,9 +196,16 @@ fn poll_command(run: &Run, offset: u64) -> String {
     format!("sh -c {}", Dialect::Posix.quote(&script))
 }
 
-/// The command that removes a finished run's files.
+/// The command that removes a finished run's files, and those of runs nobody
+/// came back for: a turnout killed mid-restart, or one that kept the log of a
+/// run that was gone. A log nothing was written to for a day is of no run
+/// still going.
 fn forget_command(run: &Run) -> String {
-    let script = format!("f={}; rm -f \"$f.log\" \"$f.code\" \"$f.pid\"", run.base());
+    let script = format!(
+        "f={}; rm -f \"$f.log\" \"$f.code\" \"$f.pid\"; \
+         find \"$HOME/{RUNS}\" -name '*.log' -mtime +0 2>/dev/null | while IFS= read -r l; do f=${{l%.log}}; rm -f \"$l\" \"$f.code\" \"$f.pid\" \"$f.part\"; done",
+        run.base()
+    );
     format!("sh -c {}", Dialect::Posix.quote(&script))
 }
 
@@ -188,6 +218,8 @@ enum State {
     Gone,
     /// Not even a log: the command never started.
     Absent,
+    /// The server was started again after the run was, this long ago.
+    Rebooted(Duration),
 }
 
 /// What a poll said.
@@ -198,17 +230,24 @@ struct Polled {
     output: Vec<u8>,
 }
 
-fn read_poll(reply: &[u8]) -> Result<Polled> {
+/// `age` is how long ago the run was started, which is what a server that was
+/// started again has not been up for.
+fn read_poll(reply: &[u8], age: Option<Duration>) -> Result<Polled> {
     let split = reply.iter().position(|byte| *byte == b'\n').unwrap_or(reply.len());
     let head = String::from_utf8_lossy(&reply[..split]);
     let output = reply.get(split + 1..).unwrap_or_default().to_vec();
-    let state = match head.trim() {
-        "running" => State::Running,
-        "gone" => State::Gone,
-        "absent" => State::Absent,
-        status => match status.strip_prefix("exit=").and_then(|code| code.trim().parse().ok()) {
+    let (word, up) = head.trim().split_once(' ').unwrap_or((head.trim(), ""));
+    let up = up.trim().parse().ok().map(Duration::from_secs);
+    // Both are whole seconds, so a second says nothing.
+    let rebooted = up.filter(|up| age.is_some_and(|age| *up + Duration::from_secs(1) < age));
+    let state = match (word, rebooted) {
+        ("running", _) => State::Running,
+        ("gone" | "absent", Some(up)) => State::Rebooted(up),
+        ("gone", None) => State::Gone,
+        ("absent", None) => State::Absent,
+        _ => match head.trim().strip_prefix("exit=").and_then(|code| code.trim().parse().ok()) {
             Some(code) => State::Exited(code),
-            None => bail!("the server answered '{status}' about a run it should know"),
+            None => bail!("the server answered '{}' about a run it should know", head.trim()),
         },
     };
     Ok(Polled { state, output })
@@ -273,7 +312,7 @@ fn launch<R: Remote>(
             run.log(dialect)
         )
     })?;
-    match read_poll(&remote.exec_bytes(&run.poll(dialect, 0))?)?.state {
+    match read_poll(&remote.exec_bytes(&run.poll(dialect, 0))?, run.age())?.state {
         State::Absent => bail!("`{command}` did not start on the server: the connection dropped before it did ({lost:#})"),
         _ => Ok(Launched::Apart),
     }
@@ -295,50 +334,122 @@ fn last_line(output: &[u8]) -> Option<String> {
     })
 }
 
+/// A run this turnout can no longer watch, still going on the server: the
+/// error of a connection that could not be opened again. Its name is what
+/// [`follow`] finds it by.
+#[derive(Debug)]
+pub struct LeftRunning {
+    pub run: String,
+    said: String,
+}
+
+impl std::fmt::Display for LeftRunning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said)
+    }
+}
+
+impl std::error::Error for LeftRunning {}
+
+/// What is heard of a run while it goes on.
+pub enum News<'a> {
+    /// It runs apart from the connection, under this name.
+    Started(&'a str),
+    /// The newest line of its output, or a word about the connection.
+    Line(&'a str),
+}
+
 /// Run `command` in `dir` on the server and wait for it, returning its output.
 ///
 /// A non-zero exit is an error carrying the output - the same contract as a
 /// plain exec, so callers do not care which way the command ran. `reconnect`
 /// opens a fresh connection when the one in `remote` drops mid-run; the
 /// replacement is left in `remote` for whatever the caller asks next.
-/// `progress` hears the newest line of output as it arrives.
 pub fn run<R: Remote>(
     remote: &mut R,
     dialect: Dialect,
     dir: &str,
     command: &str,
     mut reconnect: impl FnMut() -> Result<R>,
-    mut progress: impl FnMut(&str),
+    mut news: impl FnMut(News),
 ) -> Result<String> {
     let run = Run::new();
-    if let Launched::Attached(why) = launch(remote, dialect, &run, dir, command, &mut reconnect, &mut progress)? {
-        progress(&format!("running in this connection, which has to hold until it ends: {why}"));
+    let mut line = |line: &str| news(News::Line(line));
+    if let Launched::Attached(why) = launch(remote, dialect, &run, dir, command, &mut reconnect, &mut line)? {
+        line(&format!("running in this connection, which has to hold until it ends: {why}"));
         let stdout = remote.exec_bytes(&dialect.run_in(dir, command))?;
         return Ok(String::from_utf8_lossy(&stdout).into_owned());
     }
+    news(News::Started(&run.id));
+    watch(remote, dialect, &run, command, &mut reconnect, &mut news)
+}
+
+/// Wait for a run an earlier turnout started and left, when it is still going;
+/// `None` when it is not, whatever became of it.
+pub fn follow<R: Remote>(
+    remote: &mut R,
+    dialect: Dialect,
+    id: &str,
+    command: &str,
+    mut reconnect: impl FnMut() -> Result<R>,
+    mut news: impl FnMut(News),
+) -> Result<Option<String>> {
+    // The name comes from a file of this machine's: nothing but what
+    // `Run::new` makes goes into a command.
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Ok(None);
+    }
+    let run = Run { id: id.to_string() };
+    match read_poll(&remote.exec_bytes(&run.poll(dialect, 0))?, run.age())?.state {
+        State::Running => watch(remote, dialect, &run, command, &mut reconnect, &mut news).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// Read a run's output until its exit code appears.
+fn watch<R: Remote>(
+    remote: &mut R,
+    dialect: Dialect,
+    run: &Run,
+    command: &str,
+    reconnect: &mut impl FnMut() -> Result<R>,
+    news: &mut impl FnMut(News),
+) -> Result<String> {
     let mut output = Vec::new();
     let mut pause = Duration::from_millis(100);
+    // What a run that left no code printed: in the error, since its log is
+    // tidied away one day.
+    let printed = |output: &[u8]| {
+        let text = String::from_utf8_lossy(output);
+        match text.trim() {
+            "" => format!("it printed nothing; its log is {}", run.log(dialect)),
+            text => format!("what it printed is in {}:\n{text}", run.log(dialect)),
+        }
+    };
     loop {
         let reply = match remote.exec_bytes(&run.poll(dialect, output.len() as u64)) {
             Ok(reply) => reply,
             Err(lost) => {
-                progress("the connection dropped - dialling again; the command runs on");
-                *remote = redial(&mut reconnect).map_err(|_| {
-                    anyhow::anyhow!(
-                        "the connection dropped while `{command}` ran ({lost:#}), and it could not be opened again.\n\
-                         The command keeps running on the server; its output is in {}",
-                        run.log(dialect)
-                    )
+                news(News::Line("the connection dropped - dialling again; the command runs on"));
+                *remote = redial(reconnect).map_err(|_| {
+                    anyhow::Error::new(LeftRunning {
+                        run: run.id.clone(),
+                        said: format!(
+                            "the connection dropped while `{command}` ran ({lost:#}), and it could not be opened again.\n\
+                             The command keeps running on the server; its output is in {}",
+                            run.log(dialect)
+                        ),
+                    })
                 })?;
                 continue;
             }
         };
-        let polled = read_poll(&reply)?;
+        let polled = read_poll(&reply, run.age())?;
         output.extend_from_slice(&polled.output);
         if !polled.output.is_empty()
             && let Some(line) = last_line(&output)
         {
-            progress(&line);
+            news(News::Line(&line));
         }
         match polled.state {
             State::Exited(code) => {
@@ -351,11 +462,16 @@ pub fn run<R: Remote>(
                 }
                 return Ok(text);
             }
+            State::Rebooted(up) => bail!(
+                "the server was restarted while `{command}` ran, and the command went with it: the system came up {} ago, at {} - {}",
+                crate::progress::human_duration(up),
+                crate::output::iso8601(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().saturating_sub(up).as_secs()),
+                printed(&output)
+            ),
             // Its files stay: the log is all there is to say what happened.
             State::Gone | State::Absent => bail!(
-                "`{command}` ended on the server without an exit code - it was killed, or could not write its code; \
-                 what it printed is in {}",
-                run.log(dialect)
+                "`{command}` ended on the server without an exit code - it was killed, or could not write its code; {}",
+                printed(&output)
             ),
             State::Running => {}
         }
@@ -385,6 +501,14 @@ mod tests {
 
     use super::*;
 
+    /// The line of the news, when it is one.
+    fn said(news: News) -> Option<String> {
+        match news {
+            News::Started(_) => None,
+            News::Line(line) => Some(line.to_string()),
+        }
+    }
+
     /// The command reaches the server detached from the session, in the
     /// deploy directory, with its code written where the poll reads it.
     #[test]
@@ -405,28 +529,31 @@ mod tests {
     #[test]
     fn a_poll_reads_the_state_then_the_log() {
         assert_eq!(
-            read_poll(b"running\nstep 1\nstep 2\n").unwrap(),
+            read_poll(b"running\nstep 1\nstep 2\n", None).unwrap(),
             Polled {
                 state: State::Running,
                 output: b"step 1\nstep 2\n".to_vec()
             }
         );
         assert_eq!(
-            read_poll(b"exit=3\n").unwrap(),
+            read_poll(b"exit=3\n", None).unwrap(),
             Polled {
                 state: State::Exited(3),
                 output: Vec::new()
             }
         );
         assert_eq!(
-            read_poll(b"gone\nhalf a line").unwrap(),
+            read_poll(b"gone\nhalf a line", None).unwrap(),
             Polled {
                 state: State::Gone,
                 output: b"half a line".to_vec()
             }
         );
-        assert_eq!(read_poll(b"absent\n").unwrap().state, State::Absent);
-        assert!(read_poll(b"who knows\n").is_err(), "a reply nobody wrote must not read as running forever");
+        assert_eq!(read_poll(b"absent\n", None).unwrap().state, State::Absent);
+        assert!(
+            read_poll(b"who knows\n", None).is_err(),
+            "a reply nobody wrote must not read as running forever"
+        );
     }
 
     /// A server as one connection sees it: the launch is cut off before its
@@ -548,7 +675,7 @@ mod tests {
             "/srv/app",
             "docker compose up -d --build",
             || -> Result<Vanishing> { bail!("the connection never drops here") },
-            |line| heard.push(line.to_string()),
+            |news| heard.extend(said(news)),
         )
         .unwrap_err()
         .to_string();
@@ -566,7 +693,7 @@ mod tests {
         let poll = poll_command(&run, 0);
         assert!(poll.contains("kill -0"), "{poll}");
         assert!(poll.contains("*r7*"), "{poll}");
-        assert!(poll.contains("echo gone"), "{poll}");
+        assert!(poll.contains("echo \"gone $u\""), "{poll}");
         let launch = launch_command(&run, "/srv/app", "make");
         assert!(launch.contains(": > \"$f.log\" || exit 1"), "the log exists before the run starts: {launch}");
         assert!(launch.contains("echo $! > \"$f.pid\" || exit 1"), "{launch}");
@@ -636,7 +763,7 @@ mod tests {
                 redials.set(redials.get() + 1);
                 Ok(Flaky::new(stand.session(), 0))
             },
-            |line| lines.push(line.to_string()),
+            |news| lines.extend(said(news)),
         )
         .unwrap();
         assert_eq!(redials.get(), 1, "one drop, one new connection: {lines:?}");
@@ -854,7 +981,7 @@ mod tests {
                 "C:\\site",
                 "iisreset",
                 || bail!("the connection holds"),
-                |line| heard.push(line.to_string()),
+                |news| heard.extend(said(news)),
             )
             .unwrap();
             assert_eq!(output, "restarted\r\n");
@@ -913,11 +1040,133 @@ mod tests {
             &dir.path().display().to_string(),
             "echo ran>marker",
             || Ok(stand.session()),
-            |line| panic!("{line}"),
+            |news| panic!("{:?}", said(news)),
         )
         .unwrap_err()
         .to_string();
         assert!(err.contains("did not start on the server"), "{err}");
         assert!(!dir.path().join("marker").exists(), "nothing ran");
+    }
+
+    /// A run that is gone from a server that has not been up as long as the
+    /// run is old went with the restart of the system, and the error says so,
+    /// with when - not that somebody killed it. One that is gone from a server
+    /// up for longer was killed.
+    #[test]
+    fn a_server_restarted_under_a_run_is_named() {
+        let minutes = |minutes: u64| Some(Duration::from_secs(minutes * 60));
+        let state = |reply: &[u8], age| read_poll(reply, age).unwrap().state;
+        assert_eq!(state(b"gone 60\n", minutes(5)), State::Rebooted(Duration::from_secs(60)));
+        assert_eq!(state(b"absent 60\n", minutes(5)), State::Rebooted(Duration::from_secs(60)));
+        assert_eq!(state(b"gone 90000\n", minutes(5)), State::Gone);
+        assert_eq!(state(b"gone 299\n", minutes(5)), State::Gone, "a second is what the rounding takes");
+        assert_eq!(state(b"gone \n", minutes(5)), State::Gone, "a server that cannot say");
+        assert_eq!(state(b"gone 60\n", None), State::Gone);
+
+        struct Restarted;
+        impl Remote for Restarted {
+            fn exec_bytes(&self, command: &str) -> Result<Vec<u8>> {
+                Ok(if command.contains("echo launched") {
+                    b"launched\n".to_vec()
+                } else {
+                    b"gone 0\nStep 3/9 : RUN make\n".to_vec()
+                })
+            }
+        }
+        let run = Run {
+            id: "20260101-000000-0a1b2c3d".into(),
+        };
+        let err = watch(&mut Restarted, Dialect::Posix, &run, "make", &mut || bail!("not asked"), &mut |_| {})
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("the server was restarted while `make` ran"), "{err}");
+        assert!(err.contains("Step 3/9 : RUN make"), "what it got to is part of the answer: {err}");
+    }
+
+    /// Every shell says how long its server has been up, and the same as the
+    /// system says itself.
+    #[test]
+    fn a_run_that_is_gone_comes_with_how_long_the_server_has_been_up() {
+        for stand in crate::ssh::tests::Stand::every_shell() {
+            let session = stand.session();
+            let dialect = stand.dialect(&session);
+            let run = Run::new();
+            let reply = session.exec_bytes(&run.poll(dialect, 0)).unwrap();
+            let text = String::from_utf8_lossy(&reply).into_owned();
+            let up: u64 = text
+                .lines()
+                .next()
+                .and_then(|head| head.strip_prefix("absent "))
+                .and_then(|up| up.trim().parse().ok())
+                .unwrap_or_else(|| panic!("no uptime from {dialect:?}: {text:?}"));
+            assert!(up > 0 && up < 10 * 365 * 86_400, "{up}");
+            assert_eq!(read_poll(&reply, run.age()).unwrap().state, State::Absent);
+        }
+    }
+
+    /// A finished run takes its own files away, and those of runs nobody came
+    /// back for - not those of a run that is still writing its log, whoever
+    /// started it.
+    #[test]
+    fn a_finished_run_tidies_what_others_left() {
+        for stand in crate::ssh::tests::Stand::every_shell() {
+            let session = stand.session();
+            let dialect = stand.dialect(&session);
+            let dir = stand.home().join(".turnout").join("runs");
+            std::fs::create_dir_all(&dir).unwrap();
+            let write = |id: &str, days: u64| {
+                for kind in ["log", "pid", "code"] {
+                    let path = dir.join(format!("{id}.{kind}"));
+                    std::fs::write(&path, "x").unwrap();
+                    let at = SystemTime::now() - Duration::from_secs(days * 86_400);
+                    std::fs::File::options().write(true).open(&path).unwrap().set_modified(at).unwrap();
+                }
+            };
+            let own = Run::new();
+            write(&own.id, 0);
+            write("20260101-000000-999-0", 4);
+            write("20260104-000000-0a1b2c3d", 0);
+            session.exec_bytes(&own.forget(dialect)).unwrap();
+            let mut left: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            left.sort();
+            assert_eq!(
+                left,
+                ["log", "pid", "code"]
+                    .map(|kind| format!("20260104-000000-0a1b2c3d.{kind}"))
+                    .into_iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+                "{dialect:?}"
+            );
+        }
+    }
+
+    /// A name says when its run began, and no two are the same.
+    #[test]
+    fn a_run_is_named_by_its_time_and_a_number_drawn() {
+        let (one, other) = (Run::new(), Run::new());
+        assert_ne!(one.id, other.id);
+        assert!(one.age().is_some_and(|age| age < Duration::from_secs(60)), "{}", one.id);
+        let run = |id: &str| Run { id: id.into() };
+        assert!(run("20260101-000000-0a1b2c3d").age().is_some_and(|age| age > Duration::from_secs(86_400)));
+        assert_eq!(run("whatever").age(), None);
+    }
+
+    /// The name of a run to follow comes from a file: one that is not a name
+    /// is never put in a command.
+    #[test]
+    fn a_name_that_is_not_one_is_not_asked_after() {
+        struct Never;
+        impl Remote for Never {
+            fn exec_bytes(&self, command: &str) -> Result<Vec<u8>> {
+                panic!("asked {command}")
+            }
+        }
+        let followed = follow(&mut Never, Dialect::Posix, "x\"; rm -rf ~; \"", "make", || bail!("no"), |_| {});
+        assert_eq!(followed.unwrap(), None);
     }
 }
