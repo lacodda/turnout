@@ -64,7 +64,7 @@ impl Reached {
                     path.dir
                 ),
                 Some(restart) => format!(
-                    "The files are already in {} - only `{restart}` did not finish, so the service is still running what it had.\n\
+                    "The files are already in {} - only `{restart}` did not finish, so the service may still be running what it had.\n\
                      `turnout restart {name}` runs it again once the cause is fixed.",
                     path.dir
                 ),
@@ -575,7 +575,8 @@ pub fn deploy_one(target: &Resolved, shipment: &Shipment, options: &Options, aft
     let shipped = ship(target, shipment, options, &means);
     if let Err(err) = shipped.result {
         return Err(match shipped.note {
-            Some(note) => err.context(note),
+            // What went wrong first, and what it left on the stand under it.
+            Some(note) => anyhow::anyhow!("{err:#}\n{note}"),
             None => err,
         });
     }
@@ -1899,7 +1900,7 @@ pub(crate) mod tests {
         assert!(note.contains("/var/www/site"), "it must name where the files landed: {note}");
         assert!(note.contains("docker compose up -d"), "and which command did not finish: {note}");
         assert!(
-            note.contains("still running what it had"),
+            note.contains("may still be running what it had"),
             "the point is that the service did not pick them up: {note}"
         );
         assert!(note.contains("`turnout restart site-prod`"), "and what finishes the job: {note}");

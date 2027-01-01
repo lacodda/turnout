@@ -49,7 +49,7 @@ Builds the app, uploads the artifacts to the target directory over SFTP, restart
 12. **Record.** The deploy is written down under a number, whatever its outcome - see [The record](#the-record).
 
 :::note[Interrupted after the upload]
-A deploy that fails between the upload and the restart says so explicitly: the files are already on the server, but the service is still running what it had. Once the cause is fixed, [`turnout restart`](/turnout/reference/restart/) runs that command again and checks the stand, with nothing built or sent. [`turnout history`](/turnout/reference/history/) shows such a deploy as `uploaded, restart failed`, with what the restart printed.
+A deploy that fails between the upload and the restart says so explicitly: the files are already on the server, but the service may still be running what it had. Once the cause is fixed, [`turnout restart`](/turnout/reference/restart/) runs that command again and checks the stand, with nothing built or sent. [`turnout history`](/turnout/reference/history/) shows such a deploy as `uploaded, restart failed`, with what the restart printed.
 
 A deploy that fails **while writing** - `tar` stopping on a full disk, the connection dropping half-way through the files, the clear itself - has written too: the directory may hold part of this build beside the last one's. It counts as written, so a target with a health check rolls it back as it would a failed restart, and without one `history` shows it as `upload failed part-way`. A deploy that fails before its first write has changed nothing; the backup taken only to roll back to is removed with it.
 

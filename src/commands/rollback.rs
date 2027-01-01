@@ -337,7 +337,7 @@ impl Leg<'_> {
                 let shipped = deploy::ship(&self.route, &again.shipment(self.data.clone(), Some((group, run))), &data.options(), means);
                 match (shipped.result, shipped.note) {
                     (Ok(()), _) => Ok(format!("back on the build of #{}", again.record.id)),
-                    (Err(err), Some(note)) => Err(err.context(note)),
+                    (Err(err), Some(note)) => Err(anyhow::anyhow!("{err:#}\n{note}")),
                     (Err(err), None) => Err(err),
                 }
             }
