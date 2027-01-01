@@ -477,8 +477,11 @@ struct Report<'a> {
     running: Option<String>,
     /// Told of each step that changes what the history has to say, as it is
     /// taken: nobody knows yet whether there will be a next one.
-    mark: Option<Box<dyn Fn(Mark) + 'a>>,
+    mark: Option<Box<Follower<'a>>>,
 }
+
+/// Who is told of a deploy's steps.
+type Follower<'a> = dyn Fn(Mark) + 'a;
 
 /// A step of a deploy its record follows.
 enum Mark<'m> {
@@ -521,7 +524,12 @@ impl Report<'_> {
         self.reached = Reached::Writing;
     }
 
+    /// Every file is there - which a deploy of what the stand has already
+    /// gets to without a write, and its restart is to be followed too.
     fn uploaded(&mut self) {
+        if self.reached == Reached::BeforeUpload {
+            self.tell(Mark::Writing(&self.prior));
+        }
         self.reached = Reached::Uploaded;
         self.tell(Mark::Uploaded);
     }
@@ -2100,15 +2108,17 @@ pub(crate) mod tests {
     /// A deploy is in the history from the moment it writes: the restart,
     /// which runs in the middle of it, finds the record with the build beside
     /// it - so does the next turnout, when this one never gets to the end.
+    /// The same when there is nothing to write: what may be cut short then is
+    /// the restart.
     #[test]
     fn a_deploy_is_recorded_before_it_is_over() {
         let stand = crate::ssh::tests::Stand::spawn_shell();
         let (server, kept) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let site = server.path().join("site");
-        let record = kept.path().join("000001.json");
+        let records = kept.path().join("*.json");
         let restart = match cfg!(windows) {
-            true => format!("copy {} seen.json", record.display()),
-            false => format!("cp {} seen.json", record.display()),
+            true => format!("copy {} .", records.display()),
+            false => format!("cp {} .", records.display()),
         };
         let target = a_target(&site.display().to_string(), Some(&restart), None, "http://127.0.0.1:1");
         let store = history::Store::at(kept.path().to_path_buf());
@@ -2120,13 +2130,19 @@ pub(crate) mod tests {
         let shipped = ship(&target, &Shipment::of(&build), &Options::default(), &means);
         shipped.result.expect("a healthy deploy");
 
-        let then: history::Record = serde_json::from_slice(&std::fs::read(site.join("seen.json")).unwrap()).unwrap();
-        assert_eq!((then.id, then.outcome), (1, Outcome::Begun));
+        let then: history::Record = serde_json::from_slice(&std::fs::read(site.join("000001.json")).unwrap()).unwrap();
+        assert_eq!((then.id, then.outcome, then.uploaded), (1, Outcome::Begun, true));
         assert!(store.build(then.build.as_deref().unwrap()).is_some(), "with what it sends");
         let records = store.all().unwrap();
         assert_eq!(records.len(), 1, "one deploy, one record");
         assert_eq!((records[0].id, records[0].outcome), (1, Outcome::Deployed));
         assert!(records[0].restart.is_some() && !records[0].under_way());
+
+        let again = ship(&target, &Shipment::of(&build), &Options::default(), &means);
+        again.result.expect("a healthy deploy");
+        let then: history::Record = serde_json::from_slice(&std::fs::read(site.join("000002.json")).unwrap()).unwrap();
+        assert_eq!((then.id, then.outcome, then.uploaded), (2, Outcome::Begun, true));
+        assert_eq!(store.all().unwrap().len(), 2);
     }
 
     /// The whole of a checked deploy, through a real SSH session into this

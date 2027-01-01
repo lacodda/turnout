@@ -5,8 +5,8 @@
 //! with a schema it does not know, and a rollback of the files alone does not
 //! help. So a path can name a command that runs on the server before anything
 //! is written, while the old build still runs: `pg_dump`, `sqlite3 .backup`, a
-//! script of the project's own. It gets a name to copy to in `$TURNOUT_BACKUP`
-//! - beside the archives of the files, under the same time - and when it fails,
+//! script of the project's own. It gets a name to copy to in `$TURNOUT_BACKUP`,
+//! beside the archives of the files and under the same time, and when it fails
 //! the deploy does not begin (ADR 0051).
 //!
 //! turnout never knows what the data is. It makes the name, runs the command,
