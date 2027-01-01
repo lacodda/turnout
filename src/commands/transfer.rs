@@ -735,6 +735,8 @@ mod tests {
             name: "wwwroot".into(),
             dir: "/var/www/web".into(),
             restart: None,
+            before: None,
+            restore_data: None,
         };
         let apps = [app("web", "/web")];
         let servers = [server("prod")];

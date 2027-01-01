@@ -54,6 +54,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["port", "restart"],
+      "dependentRequired": { "restore_data": ["before"] },
       "properties": {
         "port": {
           "description": "The port the stand answers on, at its server's host. Every command turnout runs on the stand gets it as STAND_PORT.",
@@ -63,6 +64,16 @@
         },
         "restart": {
           "description": "What puts an upload to work, run in the directory it landed in.",
+          "type": "string",
+          "minLength": 1
+        },
+        "before": {
+          "description": "What runs in the deploy directory before a deploy writes anything, while the old build still runs: the command that copies the stand's data to $TURNOUT_BACKUP. When it fails, the deploy does not begin.",
+          "type": "string",
+          "minLength": 1
+        },
+        "restore_data": {
+          "description": "What puts such a copy back from $TURNOUT_BACKUP. Run only when asked for: turnout rollback --with-data, turnout restore --with-data.",
           "type": "string",
           "minLength": 1
         },

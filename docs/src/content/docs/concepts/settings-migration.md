@@ -19,6 +19,20 @@ Migrating settings from schema 2 to 3.
 
 Then the command you actually typed carries on. There is no separate migrate command to remember: a tool that refuses to start until you type a magic word is just a worse error message.
 
+## Schema 11: a path says how its data is copied
+
+**v1.11.0** lets a [path](/turnout/reference/path/) name the command that copies its stand's data before a deploy, and the one that puts the copy back - see [A stand's data](/turnout/concepts/stand-data/). Both are optional and nothing is rewritten.
+
+A turnout older than v1.11 editing such a path would drop both, and the next deploy would migrate the stand's database with no copy of it. After the bump it refuses the directory instead.
+
+## Schema 10: a target ships a build type
+
+**v1.6.0** lets an app be built in more than one way and a [target](/turnout/reference/target/#build-type) say which build it ships. Nothing is rewritten. An older turnout would deploy the default build to a target meant for another, so it refuses the directory.
+
+## Schema 9: an app described by its project
+
+**v1.5.0** reads what a project says of itself from its [`turnout.json`](/turnout/reference/turnout-json/), and the catalog keeps only what that file cannot know. Nothing is rewritten: an app moves under its file when you run `turnout app add` in the project. An older turnout would read such an app as one with no commands, so it refuses the directory.
+
 ## Schema 8: variables, and the file a deploy writes them into
 
 **v1.2.0** lets an app have variables on a stand ([`turnout env`](/turnout/reference/env/)) and a [target](/turnout/reference/target/#env-file) name the file a deploy writes them into. The names of the variables are a new file, `env.json`; their values are in the OS keyring. Nothing that was there is rewritten and no copy is set aside.

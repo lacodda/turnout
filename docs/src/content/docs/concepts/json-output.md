@@ -13,7 +13,7 @@ Every command that reports something takes `--json` and prints the same thing as
 | `app`, `server`, `credential`, `path`, `target`, `group` - `list --json` / `show NAME --json` | An array of entities / one entity |
 | [`pass list --json`](/turnout/reference/pass/#list) | The credentials, as `credential list --json` |
 | [`cookie list --json`](/turnout/reference/cookie/#list) | The jars the gateway holds, by cookie name, with their expiry and the stand's last answer |
-| [`restore --list --json`](/turnout/reference/backup/) | The backups of a target, newest first |
+| [`restore --list --json`](/turnout/reference/backup/) | The backups of a target and the copies of its data, newest first |
 | [`backup prune --json`](/turnout/reference/backup/#backup-prune) | What a prune removed and how many are left |
 | [`history --json`](/turnout/reference/history/) / `history --show N --json` | An array of deploys / one deploy: target, build (version, commit, `dirty`), outcome (`deployed`, `rolled_back`, `partial`, `failed`, `interrupted`, `under_way`), the restart and the check, the `group` it went out with and the `run` of it, the deploy it was `undone_by`, the backup it was `put_back` to, whether its build is still kept |
 | [`history --diff A B --json`](/turnout/reference/history/#the-commits-between-two-deploys) | The two ends and the commits `added` and `removed` between them |

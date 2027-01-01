@@ -79,6 +79,13 @@ pub struct Stand {
     pub port: u16,
     /// What puts an upload to work, run in the directory it landed in.
     pub restart: String,
+    /// What runs there before a deploy writes, while the old build still
+    /// runs: the copy of the stand's data, to `$TURNOUT_BACKUP`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// What puts that copy back, when it is asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_data: Option<String>,
     /// The path under the stand's address that answers below 400 when it works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<String>,
@@ -178,6 +185,13 @@ impl Stand {
             bail!("`stand.port` is 0 - name the port the stand answers on");
         }
         one_line("stand.restart", &self.restart)?;
+        for (key, line) in [("stand.before", &self.before), ("stand.restore_data", &self.restore_data)] {
+            if let Some(line) = line {
+                one_line(key, line)?;
+            }
+        }
+        crate::stand_data::check_pair(self.before.as_deref(), self.restore_data.as_deref())
+            .map_err(|_| anyhow::anyhow!("`stand.restore_data` puts back the copy `stand.before` takes - name both"))?;
         if let Some(health) = &self.health {
             if !health.starts_with('/') {
                 bail!("`stand.health` '{health}' is not a path - give the path under the stand's address, e.g. /health");
@@ -484,6 +498,11 @@ mod tests {
             (r#"{"name": "x", "stand": {"port": 0, "restart": "up"}}"#, "`stand.port`"),
             (r#"{"name": "x", "stand": {"port": 1, "restart": ""}}"#, "stand.restart"),
             (r#"{"name": "x", "stand": {"port": 1, "restart": "up", "health": "health"}}"#, "`stand.health`"),
+            (r#"{"name": "x", "stand": {"port": 1, "restart": "up", "before": " "}}"#, "stand.before"),
+            (
+                r#"{"name": "x", "stand": {"port": 1, "restart": "up", "restore_data": "load"}}"#,
+                "`stand.before`",
+            ),
             (
                 r#"{"name": "x", "stand": {"port": 1, "restart": "up", "secrets": {"../.env": ["A"]}}}"#,
                 "`stand.secrets`",
@@ -721,7 +740,7 @@ mod tests {
         let schema: serde_json::Value = serde_json::from_str(include_str!("../docs/public/turnout.schema.json")).unwrap();
         let every: Described = serde_json::from_str(
             r#"{"$schema": "s", "name": "x", "commands": {"dev": "x"}, "dist": "d", "dists": {"next": "n"}, "env_var": "V", "env_file": "f",
-                "dev_port": 1, "stand": {"port": 1, "restart": "r", "health": "/", "image": "i", "seed": "s",
+                "dev_port": 1, "stand": {"port": 1, "restart": "r", "before": "b", "restore_data": "l", "health": "/", "image": "i", "seed": "s",
                 "secrets": {".env": ["A"]}}}"#,
         )
         .unwrap();

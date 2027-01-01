@@ -43,9 +43,10 @@ const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 const LOW_SPACE: u64 = 1024 * 1024 * 1024;
 
 /// The deploy steps, in the order a deploy takes them; what a check guards.
-const STEPS: [(&str, &[&str]); 4] = [
+const STEPS: [(&str, &[&str]); 5] = [
     ("start", &["artifacts", "credential", "variables"]),
     ("connect", &["sshd", "sign_in"]),
+    ("before", &["before"]),
     ("upload", &["writable", "disk"]),
     ("restart", &["restart"]),
 ];
@@ -455,10 +456,37 @@ fn path_checks(session: &Session, dialect: Dialect, user: &str, path: &crate::mo
         .fix(create(dialect, &path.dir, &user)),
     });
     checks.push(disk_check(path, &probed, app));
-    if let Some(restart) = &path.restart {
-        checks.push(restart_check(session, dialect, path, restart, &user, probed.exists));
+    for (check, command) in [("before", &path.before), ("restart", &path.restart), ("restore-data", &path.restore_data)] {
+        if let Some(command) = command {
+            let command = PathCommand { path, check, command };
+            checks.push(command_check(session, dialect, &command, &user, probed.exists));
+        }
     }
     checks
+}
+
+/// A command a path runs on its server, and the word for it: the check's name
+/// and the flag of `turnout path edit` that changes it.
+struct PathCommand<'a> {
+    path: &'a crate::model::Path,
+    check: &'static str,
+    command: &'a str,
+}
+
+impl PathCommand<'_> {
+    /// `restart `systemctl restart site``
+    fn named(&self) -> String {
+        format!("{} `{}`", self.check, self.command)
+    }
+
+    fn view(&self, make: fn(&'static str, &'static str, Option<&str>, String) -> CheckView, said: &str) -> CheckView {
+        make(PATHS, self.check, Some(&self.path.name), format!("{} {said}", self.named()))
+    }
+
+    /// The command that changes it.
+    fn edit(&self) -> String {
+        format!("turnout path edit {} --{} CMD", self.path.name, self.check)
+    }
 }
 
 /// The command that gives `user` the right to write into `dir`.
@@ -542,16 +570,15 @@ const CMD_BUILTINS: [&str; 22] = [
     "set", "start",
 ];
 
-/// Whether the restart command can run as the deploy runs it: unattended,
-/// as this account, in the deploy directory.
-fn restart_check(session: &Session, dialect: Dialect, path: &crate::model::Path, restart: &str, user: &str, dir_exists: bool) -> CheckView {
-    let subject = Some(path.name.as_str());
+/// Whether a command of the path can run as turnout runs it: unattended, as
+/// this account, in the deploy directory.
+fn command_check(session: &Session, dialect: Dialect, line: &PathCommand, user: &str, dir_exists: bool) -> CheckView {
     if dialect == Dialect::PowerShell {
-        return powershell_restart_check(session, path, restart, user, dir_exists);
+        return powershell_command_check(session, line, user, dir_exists);
     }
-    let (sudo, programs) = restart_programs(dialect, restart);
+    let (sudo, programs) = programs_of(dialect, line.command);
     if sudo && dialect == Dialect::Posix {
-        let requests = sudo_requests(restart);
+        let requests = sudo_requests(line.command);
         // A probe that could not run at all answers nothing, which reads as
         // "could not tell" - a warning, not a verdict.
         let reply = remote::exec(session, &sudo_probe(&requests)).unwrap_or_default();
@@ -559,41 +586,25 @@ fn restart_check(session: &Session, dialect: Dialect, path: &crate::model::Path,
         match sudo_verdict(&read_sudo_probe(&reply), &requests) {
             Sudo::Free => {}
             Sudo::Password => {
-                return CheckView::fail(
-                    PATHS,
-                    "restart",
-                    subject,
-                    format!("restart `{restart}` - sudo asks {user} for a password, and a deploy has nobody to type it"),
-                )
-                .fix(rule);
+                let said = format!("- sudo asks {user} for a password, and a deploy has nobody to type it");
+                return line.view(CheckView::fail, &said).fix(rule);
             }
             Sudo::Refused(command) => {
-                return CheckView::fail(
-                    PATHS,
-                    "restart",
-                    subject,
-                    format!("restart `{restart}` - sudo does not let {user} run `{command}`"),
-                )
-                .fix(rule);
+                return line.view(CheckView::fail, &format!("- sudo does not let {user} run `{command}`")).fix(rule);
             }
             Sudo::Unproven(command) => {
-                return CheckView::warn(
-                    PATHS,
-                    "restart",
-                    subject,
-                    format!(
-                        "restart `{restart}` - sudo lets {user} run `{command}`, and no rule `sudo -l` shows says it runs without a password; if it asks for one, the deploy fails"
-                    ),
-                )
-                .fix(rule);
+                let said = format!(
+                    "- sudo lets {user} run `{command}`, and no rule `sudo -l` shows says it runs without a password; if it asks for one, the deploy fails"
+                );
+                return line.view(CheckView::warn, &said).fix(rule);
             }
         }
     }
     if programs.is_empty() {
-        return CheckView::ok(PATHS, "restart", subject, format!("restart `{restart}` - shell built-ins only"));
+        return line.view(CheckView::ok, "- shell built-ins only");
     }
     if !dir_exists {
-        return asked_later(path, restart);
+        return asked_later(line);
     }
     let missing: Vec<&str> = programs
         .iter()
@@ -602,24 +613,23 @@ fn restart_check(session: &Session, dialect: Dialect, path: &crate::model::Path,
                 Dialect::Posix => format!("sh -c {}", dialect.quote(&format!("command -v {}", dialect.quote(program)))),
                 Dialect::Windows | Dialect::PowerShell => format!("where {}", dialect.quote(program)),
             };
-            remote::exec(session, &dialect.run_in(&path.dir, &lookup)).is_err()
+            remote::exec(session, &dialect.run_in(&line.path.dir, &lookup)).is_err()
         })
         .map(String::as_str)
         .collect();
     if missing.is_empty() {
         let there = if programs.len() == 1 { "is there" } else { "are there" };
-        return CheckView::ok(PATHS, "restart", subject, format!("restart `{restart}` - {} {there}", programs.join(", ")));
+        return line.view(CheckView::ok, &format!("- {} {there}", programs.join(", ")));
     }
-    not_found(path, restart, &missing, user)
+    not_found(line, &missing, user)
 }
 
-/// [`restart_check`] on a server that answers with PowerShell, by PowerShell
+/// [`command_check`] on a server that answers with PowerShell, by PowerShell
 /// itself: it reads the command as it will at the deploy, and says of each
 /// name in it whether it knows it - a program, a cmdlet, or a function of the
 /// account's profile. A command written for `cmd.exe` is mostly caught by the
 /// reading alone: Windows PowerShell has no `&&`.
-fn powershell_restart_check(session: &Session, path: &crate::model::Path, restart: &str, user: &str, dir_exists: bool) -> CheckView {
-    let subject = Some(path.name.as_str());
+fn powershell_command_check(session: &Session, line: &PathCommand, user: &str, dir_exists: bool) -> CheckView {
     let script = format!(
         "try {{ [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false }} catch {{ }}\n\
          $errors = $null\n\
@@ -628,60 +638,44 @@ fn powershell_restart_check(session: &Session, path: &crate::model::Path, restar
          $names = $read.FindAll({{ $args[0] -is [Management.Automation.Language.CommandAst] }}, $true) | ForEach-Object {{ $_.GetCommandName() }} | Where-Object {{ $_ }} | Select-Object -Unique\n\
          foreach ($n in $names) {{ if (Get-Command -Name ([Management.Automation.WildcardPattern]::Escape($n)) -ErrorAction SilentlyContinue) {{ 'there=' + $n }} else {{ 'missing=' + $n }} }}\n\
          exit 0",
-        crate::shell::powershell_literal(restart)
+        crate::shell::powershell_literal(line.command)
     );
-    let dir = if dir_exists { path.dir.as_str() } else { "." };
+    let dir = if dir_exists { line.path.dir.as_str() } else { "." };
     let reply = match remote::exec(session, &Dialect::PowerShell.run_in(dir, &script)) {
         Ok(reply) => reply,
-        Err(err) => return CheckView::warn(PATHS, "restart", subject, format!("restart `{restart}` could not be asked about: {err:#}")),
+        Err(err) => return line.view(CheckView::warn, &format!("could not be asked about: {err:#}")),
     };
     let said = |key: &str| -> Vec<&str> { reply.lines().filter_map(|line| line.trim().strip_prefix(key)).collect() };
     if let Some(error) = said("error=").first() {
-        return CheckView::fail(PATHS, "restart", subject, format!("restart `{restart}` - PowerShell does not read it: {error}")).fix(format!(
-            "write it for PowerShell, which answers SSH there: turnout path edit {} --restart CMD",
-            path.name
-        ));
+        return line
+            .view(CheckView::fail, &format!("- PowerShell does not read it: {error}"))
+            .fix(format!("write it for PowerShell, which answers SSH there: {}", line.edit()));
     }
     let (there, missing) = (said("there="), said("missing="));
     match (missing.is_empty(), dir_exists) {
         (true, _) => {}
-        (false, true) => return not_found(path, restart, &missing, user),
-        (false, false) => return asked_later(path, restart),
+        (false, true) => return not_found(line, &missing, user),
+        (false, false) => return asked_later(line),
     }
     let found = match there.len() {
         0 => "runs no program".to_string(),
         1 => format!("{} is there", there[0]),
         _ => format!("{} are there", there.join(", ")),
     };
-    CheckView::ok(PATHS, "restart", subject, format!("restart `{restart}` - {found}"))
+    line.view(CheckView::ok, &format!("- {found}"))
 }
 
-/// A restart that names something no directory has yet to be looked for in.
-fn asked_later(path: &crate::model::Path, restart: &str) -> CheckView {
-    CheckView::info(
-        PATHS,
-        "restart",
-        Some(path.name.as_str()),
-        format!(
-            "restart `{restart}` runs in {}, which a deploy creates first - asked after the first deploy",
-            path.dir
-        ),
-    )
+/// A command that names something no directory has yet to be looked for in.
+fn asked_later(line: &PathCommand) -> CheckView {
+    let said = format!("runs in {}, which a deploy creates first - asked after the first deploy", line.path.dir);
+    line.view(CheckView::info, &said)
 }
 
-/// A restart that names what is not on the server.
-fn not_found(path: &crate::model::Path, restart: &str, missing: &[&str], user: &str) -> CheckView {
-    CheckView::fail(
-        PATHS,
-        "restart",
-        Some(path.name.as_str()),
-        format!(
-            "restart `{restart}` - {} {} not found for {user}",
-            missing.join(", "),
-            if missing.len() == 1 { "is" } else { "are" }
-        ),
-    )
-    .fix(format!("install it there, or turnout path edit {} --restart CMD", path.name))
+/// A command that names what is not on the server.
+fn not_found(line: &PathCommand, missing: &[&str], user: &str) -> CheckView {
+    let are = if missing.len() == 1 { "is" } else { "are" };
+    line.view(CheckView::fail, &format!("- {} {are} not found for {user}", missing.join(", ")))
+        .fix(format!("install it there, or {}", line.edit()))
 }
 
 /// Shell built-ins: no program on disk, nothing to look for.
@@ -689,13 +683,13 @@ const POSIX_BUILTINS: [&str; 14] = [
     "cd", "echo", "export", "set", "unset", "true", "false", "exit", "test", "[", ":", ".", "source", "eval",
 ];
 
-/// The programs a restart command runs, and whether any goes through sudo.
+/// The programs a command runs, and whether any goes through sudo.
 ///
 /// A restart is often a chain - `cd /srv/app && docker compose up -d` - and
 /// its first word is a built-in that is always there. Each command of the
 /// chain is looked at, split where the shell would split it (`&&`, `||`, `;`,
 /// `|`, outside quotes), and the built-ins are left out.
-fn restart_programs(dialect: Dialect, command: &str) -> (bool, Vec<String>) {
+fn programs_of(dialect: Dialect, command: &str) -> (bool, Vec<String>) {
     let mut sudo = false;
     let mut programs: Vec<String> = Vec::new();
     for part in commands_of(command) {
@@ -1203,23 +1197,23 @@ mod tests {
     #[test]
     fn every_program_of_a_chained_restart_is_looked_for() {
         assert_eq!(
-            restart_programs(Dialect::Posix, "cd /srv/app && docker compose pull && docker compose up -d"),
+            programs_of(Dialect::Posix, "cd /srv/app && docker compose pull && docker compose up -d"),
             (false, vec!["docker".to_string()])
         );
         assert_eq!(
-            restart_programs(Dialect::Posix, "pm2 reload api || sudo systemctl restart api; echo done | tee log"),
+            programs_of(Dialect::Posix, "pm2 reload api || sudo systemctl restart api; echo done | tee log"),
             (true, vec!["pm2".to_string(), "systemctl".to_string(), "tee".to_string()])
         );
         // A separator inside quotes is part of an argument.
         assert_eq!(
-            restart_programs(Dialect::Posix, "sh -c 'a && b' && node x.js"),
+            programs_of(Dialect::Posix, "sh -c 'a && b' && node x.js"),
             (false, vec!["sh".to_string(), "node".to_string()])
         );
         assert_eq!(
-            restart_programs(Dialect::Windows, "cd /d C:\\site & iisreset"),
+            programs_of(Dialect::Windows, "cd /d C:\\site & iisreset"),
             (false, vec!["iisreset".to_string()])
         );
-        assert_eq!(restart_programs(Dialect::Posix, "cd /srv && echo ok"), (false, Vec::new()));
+        assert_eq!(programs_of(Dialect::Posix, "cd /srv && echo ok"), (false, Vec::new()));
     }
 
     #[test]
@@ -1382,6 +1376,8 @@ mod tests {
                 name: "site".into(),
                 dir: dir.clone(),
                 restart: Some(if cfg!(windows) { "cmd /C exit 0".into() } else { "sh -c true".into() }),
+                before: None,
+                restore_data: None,
             };
             let checks = path_checks(&session, dialect, "deploy", &path, None);
             let state = |check: &str| checks.iter().find(|c| c.check == check).map(|c| c.state);
@@ -1416,8 +1412,17 @@ mod tests {
             name: "site".into(),
             dir: site.display().to_string(),
             restart: None,
+            before: None,
+            restore_data: None,
         };
-        let check = |restart: &str, dir_exists: bool| restart_check(&session, Dialect::PowerShell, &path, restart, "deploy", dir_exists);
+        let check = |restart: &str, dir_exists: bool| {
+            let line = PathCommand {
+                path: &path,
+                check: "restart",
+                command: restart,
+            };
+            command_check(&session, Dialect::PowerShell, &line, "deploy", dir_exists)
+        };
 
         let well = check("if (Test-Path up.ps1) { .\\up.ps1 | Out-Null }; whoami", true);
         assert_eq!(well.state, State::Ok, "{well:?}");

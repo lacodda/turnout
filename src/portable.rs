@@ -23,6 +23,10 @@ use crate::model::{App, Credential, Group, Server, Target};
 
 /// Bumped when the shape below changes in a way an older turnout cannot read.
 ///
+/// 9 since v1.11.0: a path can name what copies its stand's data before a
+/// deploy, and what puts the copy back. An older turnout would import it
+/// without them, and deploy to that stand with no copy.
+///
 /// 8 since v1.6.0: a target can ship a build type, and an app can name the
 /// directory each type leaves. An older turnout would import the target
 /// without its type and deploy the default build to it.
@@ -49,7 +53,7 @@ use crate::model::{App, Credential, Group, Server, Target};
 ///
 /// 3 since v0.11.0: the deploy target is a named entity of its own, and the
 /// server no longer carries the app-to-path map a v0.10 turnout would look for.
-const FORMAT_VERSION: u32 = 8;
+const FORMAT_VERSION: u32 = 9;
 
 /// Argon2id parameters. Deliberately above the crate defaults: this guards a
 /// file that can be copied and attacked offline for as long as an attacker

@@ -29,6 +29,8 @@ const SERVICE: &str = r#"{
   "stand": {
     "port": 8100,
     "restart": "docker compose -f deploy/compose.yml up -d --build",
+    "before": "sh deploy/copy-data.sh",
+    "restore_data": "sh deploy/restore-data.sh",
     "health": "/api/health",
     "secrets": { "deploy/.env": ["POSTGRES_PASSWORD"] }
   }
@@ -290,6 +292,8 @@ fn a_target_of_a_described_stand_answers_where_the_file_says() {
     assert_eq!(target["url"], serde_json::Value::Null, "nothing copied into the target");
     assert_eq!(target["health"]["url"], "/api/health");
     assert_eq!(target["stand"]["restart"], "docker compose -f deploy/compose.yml up -d --build");
+    assert_eq!(target["before"], "sh deploy/copy-data.sh");
+    assert_eq!(target["restore_data"], "sh deploy/restore-data.sh");
     turnout(dir.path())
         .args(["target", "show", "demo-svc-home"])
         .assert()

@@ -311,10 +311,8 @@ fn from_target(target: crate::model::Target, overrides: Overrides) -> Result<Res
     check_deploy_dir(&path)?;
     app.ensure_readable()?;
     let stand = app.stand().cloned();
-    // What the app's turnout.json says of its stand fills what the catalog
-    // leaves empty: a path with no restart of its own runs the file's.
-    if path.restart.is_none() {
-        path.restart = stand.as_ref().map(|stand| stand.restart.clone());
+    if let Some(stand) = &stand {
+        path.fill_from(stand);
     }
     // The address and the check describe the stand - the server and the
     // directory. Another login reaches the same stand, so they stay; another
@@ -418,8 +416,8 @@ fn assemble(app: App, server_name: String, overrides: Overrides) -> Result<Resol
     check_deploy_dir(&path)?;
     app.ensure_readable()?;
     let stand = app.stand().cloned();
-    if path.restart.is_none() {
-        path.restart = stand.as_ref().map(|stand| stand.restart.clone());
+    if let Some(stand) = &stand {
+        path.fill_from(stand);
     }
 
     Ok(Resolved {
@@ -639,7 +637,7 @@ pub fn backup_command(dialect: Dialect, deploy_path: &str, archive_name: &str) -
 /// arbitrary; the hint below is what actually unblocks it.
 pub fn run_backup(session: &Session, dialect: Dialect, deploy_path: &str) -> Result<String> {
     check_quotable(dialect, &[deploy_path, &backups_dir(deploy_path)])?;
-    let name = free_backup_name(&backup_name(), &list_backups(session, dialect, deploy_path)?);
+    let name = free_backup_name(&backup_name(), &list_backups(session, dialect, deploy_path)?.taken());
     exec(session, &backup_command(dialect, deploy_path, &name))
         .map(|_| name)
         .map_err(|err| explain_backup_failure(err, dialect, deploy_path))
@@ -738,9 +736,15 @@ pub const DEFAULT_KEEP_BACKUPS: u32 = 5;
 /// The backups directory belongs to the user: a note left in it must never
 /// be restored as if it were an archive, nor pruned as if it were ours.
 pub fn is_backup_name(entry: &str) -> bool {
-    let Some(stem) = entry.strip_suffix(".tar.gz") else {
-        return false;
-    };
+    entry.strip_suffix(ARCHIVE).is_some_and(is_stamp)
+}
+
+/// What an archive's name ends in, after its time.
+pub const ARCHIVE: &str = ".tar.gz";
+
+/// Whether `stem` is a backup's time, the way [`backup_name`] and
+/// [`free_backup_name`] write it.
+pub fn is_stamp(stem: &str) -> bool {
     let (stamp, sequence) = match stem.split_once('_') {
         Some((stamp, sequence)) => (stamp, Some(sequence)),
         None => (stem, None),
@@ -756,25 +760,77 @@ pub fn is_backup_name(entry: &str) -> bool {
 /// date parsing, and no dependence on the order the server listed them in
 /// (`dir /b` and `ls -1` do not agree on that).
 pub fn backups_in(listing: &str) -> Vec<String> {
-    let mut names: Vec<String> = listing.lines().map(str::trim).filter(|line| is_backup_name(line)).map(str::to_string).collect();
+    newest_first(listing, is_backup_name)
+}
+
+/// The entries of a listing that are ours, newest first.
+fn newest_first(listing: &str, ours: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut names: Vec<String> = listing.lines().map(str::trim).filter(|line| ours(line)).map(str::to_string).collect();
     names.sort_unstable_by(|a, b| b.cmp(a));
     names
 }
 
-/// The backups of a deploy directory, newest first; none when the backups
-/// directory is not there yet.
-pub fn list_backups(session: &Session, dialect: Dialect, deploy_dir: &str) -> Result<Vec<String>> {
+/// What the directory beside a stand keeps of it, each newest first: the
+/// archives of its files, and the copies of its data ([`crate::stand_data`]).
+/// The two of one moment have one name up to the ending.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Backups {
+    pub archives: Vec<String>,
+    pub data: Vec<String>,
+}
+
+impl Backups {
+    pub fn in_listing(listing: &str) -> Self {
+        Self {
+            archives: backups_in(listing),
+            data: newest_first(listing, crate::stand_data::is_copy_name),
+        }
+    }
+
+    /// The archive names no new backup may take: those there are, and those
+    /// whose time a copy of the data has - an archive made under it would
+    /// pass for that copy's own.
+    pub fn taken(&self) -> Vec<String> {
+        let of_data = self.data.iter().map(|copy| crate::stand_data::archive_of(copy));
+        self.archives.iter().cloned().chain(of_data).collect()
+    }
+
+    /// The copy of the data taken with the archive `name`.
+    pub fn data_with(&self, name: &str) -> Option<&str> {
+        let copy = crate::stand_data::copy_with(name);
+        self.data.iter().find(|data| **data == copy).map(String::as_str)
+    }
+
+    /// What goes when a stand keeps the newest `keep`: the archives past that
+    /// many, and the copies of the data past that many whose archive goes too
+    /// or was never there. A kept archive keeps its data, however old - half
+    /// of a backup would be found out the day it is needed.
+    fn beyond(&self, keep: usize) -> Self {
+        let beyond = |names: &[String]| names.get(keep..).unwrap_or_default().to_vec();
+        let archives = beyond(&self.archives);
+        let kept = &self.archives[..self.archives.len() - archives.len()];
+        let data = beyond(&self.data)
+            .into_iter()
+            .filter(|copy| !kept.contains(&crate::stand_data::archive_of(copy)))
+            .collect();
+        Self { archives, data }
+    }
+}
+
+/// The backups of a deploy directory; none when the backups directory is not
+/// there yet.
+pub fn list_backups(session: &Session, dialect: Dialect, deploy_dir: &str) -> Result<Backups> {
     let backups = backups_dir(deploy_dir);
     check_quotable(dialect, &[&backups])?;
-    Ok(backups_in(&exec(session, &dialect.list_dir(&backups))?))
+    Ok(Backups::in_listing(&exec(session, &dialect.list_dir(&backups))?))
 }
 
 /// What a prune did.
 pub struct Pruned {
-    /// The archives that went, newest first.
+    /// What went, newest first: the archives, then the copies of the data.
     pub removed: Vec<String>,
-    /// How many are left.
-    pub kept: usize,
+    /// What is left.
+    pub kept: Backups,
 }
 
 /// Remove all but the newest `keep` backups of a deploy directory.
@@ -785,26 +841,31 @@ pub struct Pruned {
 /// of report that fills a disk.
 pub fn prune_backups(session: &Session, dialect: Dialect, deploy_dir: &str, keep: u32) -> Result<Pruned> {
     let before = list_backups(session, dialect, deploy_dir)?;
-    let doomed = before.get(keep as usize..).unwrap_or_default();
-    if doomed.is_empty() {
+    let doomed = before.beyond(keep as usize);
+    if doomed == Backups::default() {
         return Ok(Pruned {
             removed: Vec::new(),
-            kept: before.len(),
+            kept: before,
         });
     }
     let backups = backups_dir(deploy_dir);
-    let paths: Vec<String> = doomed.iter().map(|name| join_remote(&backups, name)).collect();
-    remove_paths(session, dialect, &paths)?;
+    let beside = |names: &[String]| -> Vec<String> { names.iter().map(|name| join_remote(&backups, name)).collect() };
+    remove_paths(session, dialect, &beside(&doomed.archives))?;
+    // A copy of the data is whatever the stand's command made: a file, or a
+    // directory of them.
+    in_chunks(session, dialect, &beside(&doomed.data), |chunk| dialect.remove_trees(chunk))?;
     let after = list_backups(session, dialect, deploy_dir)?;
-    let removed: Vec<String> = before.iter().filter(|name| !after.contains(name)).cloned().collect();
-    if let Some(stuck) = doomed.iter().find(|name| after.contains(name)) {
+    let all = |kept: &Backups| -> Vec<String> { kept.archives.iter().chain(&kept.data).cloned().collect() };
+    let (left, doomed) = (all(&after), all(&doomed));
+    let removed: Vec<String> = all(&before).into_iter().filter(|name| !left.contains(name)).collect();
+    if let Some(stuck) = doomed.iter().find(|name| left.contains(name)) {
         bail!(
             "could not remove the backup {stuck} from {backups} - removed {} of {}",
             removed.len(),
             doomed.len()
         );
     }
-    Ok(Pruned { removed, kept: after.len() })
+    Ok(Pruned { removed, kept: after })
 }
 
 /// How long one removal command may grow: well under `cmd.exe`'s 8191
@@ -875,8 +936,21 @@ pub fn restart(
     connect: &dyn Fn() -> Result<Session>,
     progress: impl FnMut(&str),
 ) -> Result<String> {
+    on_its_own(session, dialect, path, &on_stand(dialect, stand_port, restart), connect, progress)
+}
+
+/// Run `command` in a path's directory apart from this connection: what a
+/// deploy does before it writes and after it.
+pub fn on_its_own(
+    session: &mut Session,
+    dialect: Dialect,
+    path: &crate::model::Path,
+    command: &str,
+    connect: &dyn Fn() -> Result<Session>,
+    progress: impl FnMut(&str),
+) -> Result<String> {
     check_quotable(dialect, &[&path.dir])?;
-    crate::detached::run(session, dialect, &path.dir, &on_stand(dialect, stand_port, restart), connect, progress)
+    crate::detached::run(session, dialect, &path.dir, command, connect, progress)
 }
 
 /// Why the backup was refused and the one command that unblocks it.
@@ -919,6 +993,26 @@ fn parent_dir(path: &str) -> &str {
 mod tests {
     use super::{backup_command, backup_name, backups_dir, explain_backup_failure, free_backup_name, join_remote, mentions_permission_denial, parent_dir};
     use crate::shell::Dialect;
+
+    /// What a prune takes: everything past the newest few, with a kept
+    /// archive keeping its data, and copies of the data counted on their own -
+    /// a stand whose archives go with every healthy deploy has only those.
+    #[test]
+    fn a_kept_backup_keeps_its_data() {
+        let day = |day: u32, ending: &str| format!("202701{day:02}-120000{ending}");
+        let of = |archives: &[u32], data: &[u32]| super::Backups {
+            archives: archives.iter().map(|at| day(*at, ".tar.gz")).collect(),
+            data: data.iter().map(|at| day(*at, ".data")).collect(),
+        };
+        // Newest first, as a listing is read.
+        let there = of(&[9, 5, 1], &[9, 8, 7, 5, 1]);
+        assert_eq!(there.beyond(2), of(&[1], &[7, 1]), "the data of the 5th stays with its archive");
+        assert_eq!(there.beyond(5), super::Backups::default());
+        assert_eq!(of(&[], &[3, 2, 1]).beyond(2), of(&[], &[1]));
+        assert!(there.taken().contains(&day(8, ".tar.gz")), "a time the data has is taken");
+        assert_eq!(there.data_with(&day(5, ".tar.gz")), Some(day(5, ".data").as_str()));
+        assert_eq!(of(&[4], &[3]).data_with(&day(4, ".tar.gz")), None);
+    }
 
     #[test]
     fn backups_sit_beside_the_deploy_directory() {

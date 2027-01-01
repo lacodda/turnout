@@ -41,6 +41,7 @@ mod secrets;
 mod shell;
 mod signal;
 mod ssh;
+mod stand_data;
 mod store;
 mod style;
 mod templates;
@@ -268,14 +269,27 @@ fn main() {
             diff,
             format,
         } => commands::history::run(name, limit, show, diff, format),
-        cli::Command::Rollback { group: Some(group), .. } => commands::rollback::run_group(&group),
-        cli::Command::Rollback { target, to, group: None } => commands::rollback::run(target, to),
+        cli::Command::Rollback {
+            group: Some(group),
+            with_data,
+            no_before,
+            ..
+        } => commands::rollback::run_group(&group, commands::rollback::Data { with_data, no_before }),
+        cli::Command::Rollback {
+            target,
+            to,
+            group: None,
+            with_data,
+            no_before,
+        } => commands::rollback::run(target, to, commands::rollback::Data { with_data, no_before }),
         cli::Command::Restore {
             target,
             server,
             credential,
             path,
             from,
+            with_data,
+            no_before,
             list,
             json,
         } => commands::backup::restore(
@@ -287,6 +301,7 @@ fn main() {
                 ..Default::default()
             },
             from,
+            commands::rollback::Data { with_data, no_before },
             list.then_some(cli::Format { json }),
         ),
         cli::Command::Completions { shell } => commands::completions::run(shell),

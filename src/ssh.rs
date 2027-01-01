@@ -158,6 +158,13 @@ pub fn host_key(host: &str, port: u16) -> Result<PublicKey> {
     key.ok_or_else(|| anyhow::anyhow!("{host}:{port} presented no host key"))
 }
 
+/// How large what is at a remote path is ([`Session::size_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    File(u64),
+    Directory,
+}
+
 /// A live SSH connection, plus the runtime that drives it.
 ///
 /// The runtime is owned so that every blocking method below has somewhere to
@@ -347,6 +354,17 @@ impl Session {
             .ok()
             .and_then(|metadata| metadata.permissions)
             .map(|bits| bits & 0o7777))
+    }
+
+    /// What is at a remote path and how large it is; `None` when nothing is.
+    pub fn size_of(&self, remote: &str) -> Result<Option<Size>> {
+        let sftp = self.sftp()?;
+        match self.runtime.block_on(sftp.metadata(remote)) {
+            Ok(metadata) if metadata.is_dir() => Ok(Some(Size::Directory)),
+            Ok(metadata) => Ok(Some(Size::File(metadata.len()))),
+            Err(russh_sftp::client::error::Error::Status(status)) if status.status_code == russh_sftp::protocol::StatusCode::NoSuchFile => Ok(None),
+            Err(err) => Err(err).with_context(|| format!("cannot look at {remote}")),
+        }
     }
 
     /// A small text file of the server; `None` when it is not there.

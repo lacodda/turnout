@@ -681,6 +681,9 @@ fn show(name: &str, format: Format) -> Result<()> {
                 "  Stand:    port {}{health}, put to work with `{}` - a target puts it on a server",
                 stand.port, stand.restart
             ));
+            if let Some(before) = &stand.before {
+                lines.push(format!("            its data is copied with `{before}` before a deploy writes"));
+            }
         }
         // An empty allow-list forbids nothing: `use` takes any server.
         lines.push(if app.servers.is_empty() {

@@ -4,7 +4,9 @@
 //! checked deploy as any other - a backup when the target checks, the restart,
 //! the check, and a rollback of the rollback if that fails (ADR 0027). What a
 //! server-side backup would also put back - uploads, a database's files in the
-//! deploy directory - is left as it is: a rollback is about the code.
+//! deploy directory - is left as it is: a rollback is about the code. The data
+//! goes back with it only when asked to, `--with-data`, from the copy a deploy
+//! took before it wrote (ADR 0051).
 //!
 //! `rollback --group` does it for every stand a group's run went to (ADR
 //! 0046) - all it sent, or as far as it got before it was stopped.
@@ -20,9 +22,49 @@ use crate::commands::deploy_group::amend;
 use crate::history::{self, Back, Maker, Outcome, Record, Source};
 use crate::progress::{self, Step};
 use crate::remote::{self, Overrides, Resolved};
+use crate::stand_data::{self, Refill};
 use crate::store;
 
-pub fn run(target: Option<String>, to: Option<String>) -> Result<()> {
+/// What a rollback or a restore does about the stand's data.
+#[derive(Clone, Copy, Default)]
+pub struct Data {
+    /// Put it back as well.
+    pub with_data: bool,
+    /// Do not copy it as it is now first.
+    pub no_before: bool,
+}
+
+impl Data {
+    fn options(self) -> Options {
+        Options {
+            no_before: self.no_before,
+            ..Options::default()
+        }
+    }
+}
+
+/// The copy of the data as `record`'s build left it on the stand of `route`,
+/// which has to be there when the data goes back with the files.
+fn data_of(records: &[Record], record: &Record, route: &Resolved) -> Result<String> {
+    if route.path.restore_data.is_none() {
+        bail!("{}", stand_data::no_way_back(&route.path));
+    }
+    let Some(after) = history::followed_by(records, record) else {
+        bail!(
+            "nothing was deployed after #{}, so the data on the stand is its own - roll back without --with-data",
+            record.id
+        );
+    };
+    after.data_copy.clone().ok_or_else(|| {
+        anyhow!(
+            "#{} took the build of #{} off the stand, and no copy of the data was made before it - the files alone go back without --with-data",
+            after.id,
+            record.id
+        )
+    })
+}
+
+pub fn run(target: Option<String>, to: Option<String>, data: Data) -> Result<()> {
     let store = history::Store::open()?;
     let records = store.all()?;
     let (record, route) = match to {
@@ -68,21 +110,35 @@ pub fn run(target: Option<String>, to: Option<String>) -> Result<()> {
             busy.server
         );
     }
+    let copy = data.with_data.then(|| data_of(&records, record, &route)).transpose()?;
     let again = Again::of(&store, &records, record, &route)?;
     println!("Sending the build of {} again", describe(record));
     again.warn();
-    deploy::deploy_one(&route, &again.shipment(None), &Options::default(), After { open: false, offer: false })
+    deploy::deploy_one(&route, &again.shipment(copy, None), &data.options(), After { open: false, offer: false })?;
+    if !data.with_data
+        && let Some(left) = history::followed_by(&records, record).and_then(|after| after.data_copy.as_deref())
+    {
+        progress::info(&capital(&stand_data::left_as_is(&route, left)));
+    }
+    Ok(())
+}
+
+/// A clause as a sentence of its own.
+fn capital(clause: &str) -> String {
+    let mut letters = clause.chars();
+    let first = letters.next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
+    format!("{first}{}.", letters.as_str())
 }
 
 /// `rollback --group GROUP@PROFILE`: every stand the group's last run went to
 /// back on what it ran before that run.
-pub fn run_group(name: &str) -> Result<()> {
+pub fn run_group(name: &str, data: Data) -> Result<()> {
     let store = history::Store::open()?;
     let means = Means {
         store: &store,
         connect: &deploy::dial,
     };
-    take_back(name, &route_of, &means)
+    take_back(name, data, &route_of, &means)
 }
 
 /// A stand to take back, with what goes to it found and read.
@@ -91,6 +147,8 @@ struct Leg<'a> {
     deploy: &'a Record,
     route: Resolved,
     way: Way<'a>,
+    /// The copy of its data that goes back with the files.
+    data: Option<String>,
 }
 
 enum Way<'a> {
@@ -103,7 +161,7 @@ enum Way<'a> {
 /// As deploying a group does, everything that can say no is asked before the
 /// first stand is written to: the history, the builds, the variables, and
 /// each stand whether it answers.
-fn take_back(name: &str, route_of: &dyn Fn(&Record) -> Result<Resolved>, means: &Means) -> Result<()> {
+fn take_back(name: &str, data: Data, route_of: &dyn Fn(&Record) -> Result<Resolved>, means: &Means) -> Result<()> {
     if !name.contains('@') {
         bail!("'{name}' needs the profile it went to: {name}@PROFILE - `turnout history` lists what went out");
     }
@@ -141,11 +199,29 @@ fn take_back(name: &str, route_of: &dyn Fn(&Record) -> Result<Resolved>, means: 
                 (route, Way::Build(Box::new(again)))
             }
         };
+        let (route, way) = way;
+        // A stand that keeps no data goes back by its files, as ever; one that
+        // does must not go back by half.
+        let keeps = route.path.before.is_some() || route.path.restore_data.is_some();
+        let copy = match &way {
+            _ if !data.with_data || !keeps => None,
+            Way::Build(again) => Some(data_of(&records, again.record, &route)),
+            Way::Backup(_) => Some(
+                deploy
+                    .data_copy
+                    .clone()
+                    .ok_or_else(|| anyhow!("#{} took no copy of the data before it wrote", deploy.id)),
+            ),
+        };
         legs.push(Leg {
             deploy,
-            route: way.0,
-            way: way.1,
+            data: copy.transpose().with_context(|| format!("{} cannot go back with its data", deploy.label()))?,
+            route,
+            way,
         });
+    }
+    if data.with_data && legs.iter().all(|leg| leg.data.is_none()) {
+        bail!("no stand of {name} copies its data before a deploy, so there is none to put back - roll back without --with-data");
     }
 
     progress::intro(format!("Looking at the stands of {name}"));
@@ -166,7 +242,7 @@ fn take_back(name: &str, route_of: &dyn Fn(&Record) -> Result<Resolved>, means: 
 
     // One stand that cannot go back does not keep the others from it, as when
     // a group takes itself back.
-    let ends: Vec<Result<String>> = legs.iter().map(|leg| leg.go(name, run, means)).collect();
+    let ends: Vec<Result<String>> = legs.iter().map(|leg| leg.go(name, run, data, means)).collect();
     let width = legs.iter().map(|leg| label(&leg.route).chars().count()).max().unwrap_or(0);
     eprintln!("{name}:");
     let mut stuck = Vec::new();
@@ -220,10 +296,14 @@ impl Leg<'_> {
         let session = (means.connect)(route)?;
         let dialect = remote::dialect(&session, &route.server);
         remote::check_quotable(dialect, &[&route.path.dir])?;
+        let there = remote::list_backups(&session, dialect, &route.path.dir)?;
+        if let Some(copy) = self.data.as_ref().filter(|copy| !there.data.contains(copy)) {
+            bail!("the copy of its data {copy} is no longer in {}", remote::backups_dir(&route.path.dir));
+        }
         match &self.way {
             Way::Build(again) => step.done(format!("{name} goes from #{} to the build of {}", self.deploy.id, describe(again.record))),
             Way::Backup(backup) => {
-                if !remote::list_backups(&session, dialect, &route.path.dir)?.iter().any(|kept| kept == backup) {
+                if !there.archives.iter().any(|kept| kept == backup) {
                     bail!(
                         "the backup {backup} it was to go back to is no longer in {}",
                         remote::backups_dir(&route.path.dir)
@@ -239,10 +319,10 @@ impl Leg<'_> {
     }
 
     /// Take the stand back; says on what it is now.
-    fn go(&self, group: &str, run: Option<u64>, means: &Means) -> Result<String> {
+    fn go(&self, group: &str, run: Option<u64>, data: Data, means: &Means) -> Result<String> {
         match &self.way {
             Way::Build(again) => {
-                let shipped = deploy::ship(&self.route, &again.shipment(Some((group, run))), &Options::default(), means);
+                let shipped = deploy::ship(&self.route, &again.shipment(self.data.clone(), Some((group, run))), &data.options(), means);
                 match (shipped.result, shipped.note) {
                     (Ok(()), _) => Ok(format!("back on the build of #{}", again.record.id)),
                     (Err(err), Some(note)) => Err(err.context(note)),
@@ -250,7 +330,11 @@ impl Leg<'_> {
                 }
             }
             Way::Backup(backup) => {
-                let back = deploy::put_back(&self.route, backup, &format!("{group} is taken back"), means);
+                let refill = self.data.as_deref().map(|copy| Refill {
+                    copy,
+                    no_before: data.no_before,
+                });
+                let back = deploy::put_back(&self.route, backup, refill, &format!("{group} is taken back"), means);
                 // The old files are in place even when the restart after them
                 // failed, and the record is about the files.
                 if back.files
@@ -318,13 +402,15 @@ impl<'a> Again<'a> {
         }
     }
 
-    /// What goes over the wire; `group` with the run it takes back.
-    fn shipment(&self, group: Option<(&str, Option<u64>)>) -> Shipment<'_> {
+    /// What goes over the wire: with the copy of the data that goes back with
+    /// it, and `group` with the run it takes back.
+    fn shipment(&self, data: Option<String>, group: Option<(&str, Option<u64>)>) -> Shipment<'_> {
         Shipment {
             artifact: &self.kept.artifact,
             env: self.env.clone(),
             remove: self.remove.clone(),
             rollback_of: Some(self.record.id),
+            data,
             group: group.map(|(name, _)| name.to_string()),
             run: group.and_then(|(_, run)| run),
         }
@@ -466,7 +552,7 @@ mod tests {
     fn take_back_through(yard: &Yard, connect: &dyn Fn(&Resolved) -> Result<crate::ssh::Session>) -> Result<()> {
         let store = yard.store();
         let means = Means { store: &store, connect };
-        super::take_back("front@stage", &|record| Ok(yard.route(record)), &means)
+        super::take_back("front@stage", Data::default(), &|record| Ok(yard.route(record)), &means)
     }
 
     /// Both parts of the first release, then both of the second.
@@ -504,6 +590,67 @@ mod tests {
         let error = take_back(&yard).unwrap_err().to_string();
         assert!(error.contains("nothing went through before api-stage (#2), web-stage (#1)"), "{error}");
         assert_eq!(yard.records().len(), 6);
+    }
+
+    /// Asked to, a group goes back with the data of every stand that keeps
+    /// some: here the API's, beside a front end that has none. Without the
+    /// word the data stays, and a group with none of it refuses the word.
+    #[test]
+    fn a_group_goes_back_with_its_data() {
+        let mut yard = Yard::new();
+        let with_data = Data {
+            with_data: true,
+            no_before: false,
+        };
+        let back = |yard: &Yard, data: Data| {
+            let store = yard.store();
+            let means = Means {
+                store: &store,
+                connect: &|_| Ok(yard.stand.session()),
+            };
+            super::take_back("front@stage", data, &|record| Ok(yard.route(record)), &means)
+        };
+        two_runs(&yard);
+        let error = format!("{:#}", back(&yard, with_data).unwrap_err());
+        assert!(error.contains("there is none to put back"), "{error}");
+        assert_eq!(yard.records().len(), 4, "and nothing went out");
+
+        let (copy, load) = if cfg!(windows) {
+            (
+                "copy /y ..\\data.db \"%TURNOUT_BACKUP%\" > nul",
+                "copy /y \"%TURNOUT_BACKUP%\" ..\\data.db > nul",
+            )
+        } else {
+            ("cp ../data.db \"$TURNOUT_BACKUP\"", "cp \"$TURNOUT_BACKUP\" ../data.db")
+        };
+        yard.the_api_keeps_data(copy, load);
+        let error = format!("{:#}", back(&yard, with_data).unwrap_err());
+        assert!(
+            error.contains("api-stage cannot go back with its data") && error.contains("no copy of the data was made"),
+            "{error}"
+        );
+
+        let data = yard.site("api").with_file_name("data.db");
+        std::fs::write(&data, "under v2").unwrap();
+        let (_w, web) = a_build(&[("index.html", "v3")]);
+        let (_a, api) = a_build(&[("main.js", "v3")]);
+        yard.go(web, api, &Options::default()).unwrap();
+        std::fs::write(&data, "under v3").unwrap();
+        back(&yard, with_data).unwrap();
+        assert_eq!((yard.read("web", "index.html"), yard.read("api", "main.js")), ("v2".into(), "v2".into()));
+        assert_eq!(std::fs::read_to_string(&data).unwrap(), "under v2");
+        let records = yard.records();
+        let api = records.iter().rev().find(|record| record.app == "api").unwrap();
+        assert_eq!(
+            api.data_from,
+            records
+                .iter()
+                .rev()
+                .find(|record| record.run == Some(5) && record.app == "api" && record.rollback_of.is_none())
+                .unwrap()
+                .data_copy
+        );
+        assert!(api.data_copy.is_some(), "what was replaced is copied");
     }
 
     /// Stopped between the two: the front end, which ran something no history

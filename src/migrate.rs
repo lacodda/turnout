@@ -30,6 +30,11 @@ use anyhow::{Context, Result, bail};
 
 /// The schema this build reads and writes.
 ///
+/// 11 since v1.11.0: a path can name what copies its stand's data before a
+/// deploy, and what puts the copy back. Nothing is rewritten, but an older
+/// turnout editing such a path would drop both, and the next deploy would
+/// migrate the stand's database with no copy of it.
+///
 /// 10 since v1.6.0: a target can ship a build type of its app - what
 /// `build-TYPE` builds - and an app can name the directory each type leaves.
 /// Nothing is rewritten, but an older turnout would deploy the default build
@@ -70,7 +75,7 @@ use anyhow::{Context, Result, bail};
 /// 3 since v0.11.0: the deploy target is a named entity in `targets.json`, and
 /// the server's own `deploy` map - which held the app-to-path relationship - is
 /// gone (ADR 0013).
-pub const CURRENT_VERSION: u32 = 10;
+pub const CURRENT_VERSION: u32 = 11;
 
 /// The oldest schema a migration reads. Schema 1 is refused instead
 /// ([`refuse_schema_1`]), and `setup` is the way out of it.
@@ -147,6 +152,12 @@ const STEPS: &[Step] = &[
     Step {
         from: 9,
         describes: "a target can ship a build type of its app - an older turnout will refuse these settings rather than deploy the default build in its place",
+        apply: nothing_to_rewrite,
+        rewrites: false,
+    },
+    Step {
+        from: 10,
+        describes: "a path can say how its stand's data is copied before a deploy - an older turnout will refuse these settings rather than deploy without the copy",
         apply: nothing_to_rewrite,
         rewrites: false,
     },

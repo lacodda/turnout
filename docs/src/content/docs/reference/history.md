@@ -53,6 +53,7 @@ Oldest first, so the newest deploy is the line above your prompt. A name narrows
 | `upload failed part-way` | Part of this build beside part of the one before: writing began - the upload, the unpacking, `--clear` - and did not finish, with no check to roll back by |
 | `uploaded, check failed` | This build, failing its check, on a first deploy with nothing to roll back to |
 | `failed` | What it ran before - nothing was written |
+| `stopped by the command before it` | What it ran before - the path's [`--before`](/turnout/concepts/stand-data/) command failed or left no copy, and nothing was written |
 
 The `uploaded, …` lines are the ones that look fine from outside and are not, and the reason the record keeps what the restart printed.
 
@@ -75,6 +76,8 @@ Deploy #14 · myapp-prod: myapp → prod
     ...
     no space left on device
 ```
+
+On a stand that [copies its data](/turnout/concepts/stand-data/) there is a `Before:` line with that command and what it printed, and a `Data:` line with the name of the copy - or, on a rollback with the data, of the copy it put back. `--json` has them as `before`, `data_copy` and `data_from`.
 
 A deploy of a build type says so first on the `Build:` line - `the next build · 1.5.0 · ...`. The history is the one record of builds: there is no list of them beside it, and none is needed - what was built, from which commit, and where it went is all here.
 

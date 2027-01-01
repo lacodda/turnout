@@ -144,11 +144,12 @@ Everything a deploy to that server needs, asked as the account each [target](/tu
 - **each deploy directory** is writable for that account (or, when it does not exist yet, the parent a deploy would create it in), with the command that grants the right - `chown` on Linux, `icacls` on Windows;
 - **free space** there, against twice the size of the app's last build - the archive and the files unpacked from it sit side by side for a moment;
 - **the restart command** finds its programs as the deploy runs it - unattended, as that account, in the deploy directory - each command of a chain like `cd /srv/app && docker compose up -d` on its own, shell built-ins left out; and when it goes through `sudo`, sudo does not ask for a password - for that command: `sudo -n -l` is asked whether the command is allowed and which rules carry `NOPASSWD`, so a rule for the restart alone (`deploy ALL=NOPASSWD: /usr/bin/systemctl restart api`) passes. A command sudo allows under no `NOPASSWD` rule it shows is a warning rather than a failure, since a rule `sudo -l` spells another way (an alias, a `^...$` regular expression, which the doctor does not read) may still let it through. The command is taken apart the way the shell takes it apart, so `sudo -u "web ops" pm2 restart 'my app'` is asked about as written. On a server that answers with PowerShell, PowerShell itself reads the command: a name it does not know is a problem, and so is a line it cannot read, such as one with the `&&` Windows PowerShell does not have;
+- **the commands that copy the data** and put it back, where the path [names them](/turnout/concepts/stand-data/), are looked at the same way;
 - **the env file** of a [target that writes one](/turnout/reference/target/#env-file) says what [`turnout env`](/turnout/reference/env/) has - or which variables a deploy would add, update and remove, by name: what somebody edited there by hand goes with the next deploy;
 - **the web server** answers at the stand's address;
 - each target's app names a build directory, and the keyring holds its variables for this server.
 
-The closing line names the step the first problem would stop a deploy at: `start`, `connect`, `upload` or `restart`.
+The closing line names the step the first problem would stop a deploy at: `start`, `connect`, `before`, `upload` or `restart`.
 
 Nothing on the server changes. The one write is a probe file, created and deleted in the deploy directory: permissions, ACLs and read-only mounts all have a say, and writing is the only way to know. A directory that is not there yet is not created. On Windows the checks run in PowerShell, handed over encoded, since `cmd.exe` has no quoting that would carry them intact.
 
@@ -176,7 +177,7 @@ Nothing on the server changes. The one write is a probe file, created and delete
 }
 ```
 
-`state` is `ok`, `info`, `warn` or `fail`; `check` is a stable word for each kind of check (`tools`, `keyring`, `dev_port`, `gateway_port`, `env_file`, `variables`, `tunnel`, `stand`, `session`, `credential`, `sshd`, `sign_in`, `writable`, `disk`, `restart`, `stand_env`, `web`, ...); `subject` is the app, server, credential, path or target the line is about. With `--server`, `server` is its name and `deploy_stops_at` the step.
+`state` is `ok`, `info`, `warn` or `fail`; `check` is a stable word for each kind of check (`tools`, `keyring`, `dev_port`, `gateway_port`, `env_file`, `variables`, `tunnel`, `stand`, `session`, `credential`, `sshd`, `sign_in`, `writable`, `disk`, `before`, `restart`, `restore-data`, `stand_env`, `web`, ...); `subject` is the app, server, credential, path or target the line is about. With `--server`, `server` is its name and `deploy_stops_at` the step.
 
 ```bash
 turnout doctor --json | jq -r '.checks[] | select(.state == "fail") | "\(.subject): \(.message)"'

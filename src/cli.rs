@@ -47,6 +47,9 @@ pub struct DeployFlags {
     /// Upload file by file instead of packing the artifacts into one archive
     #[arg(short = 'A', long)]
     pub no_archive: bool,
+    /// Do not run the command the path asks for before writing: the stand's data is not copied
+    #[arg(long)]
+    pub no_before: bool,
     /// Show what the deploy would change on the server - and write nothing
     #[arg(long, conflicts_with_all = ["detach", "open"])]
     pub diff: bool,
@@ -447,9 +450,15 @@ pub enum Command {
         /// Named path to restore into, overriding the target's (picked on a terminal when there is no target)
         #[arg(short = 'p', long)]
         path: Option<String>,
-        /// Backup archive name (defaults to the newest)
+        /// Backup archive name (defaults to the newest); with --with-data, a copy of the data alone as well
         #[arg(short, long)]
         from: Option<String>,
+        /// Put the stand's data back too, from the copy taken with the backup
+        #[arg(long)]
+        with_data: bool,
+        /// With --with-data: do not copy the data as it is now first
+        #[arg(long, requires = "with_data")]
+        no_before: bool,
         /// List available backups and exit
         #[arg(short, long)]
         list: bool,
@@ -484,6 +493,12 @@ pub enum Command {
         /// Take a group back as one: every stand its last deploy went to, or got to before it was stopped
         #[arg(long, value_name = "GROUP@PROFILE", conflicts_with_all = ["target", "to"])]
         group: Option<String>,
+        /// Put the stand's data back too, from the copy taken before the build that goes
+        #[arg(long)]
+        with_data: bool,
+        /// Do not copy the data as it is now before anything is written
+        #[arg(long)]
+        no_before: bool,
     },
     /// Print a shell completion script (source it from your shell profile)
     Completions {
@@ -924,6 +939,12 @@ pub enum PathCommand {
         /// Command to run on the server after writing here
         #[arg(short, long)]
         restart: Option<String>,
+        /// Command to run there before a deploy writes, while the old build still runs; it copies the stand's data to $TURNOUT_BACKUP
+        #[arg(long, value_name = "CMD")]
+        before: Option<String>,
+        /// Command that puts such a copy back from $TURNOUT_BACKUP, run only by --with-data
+        #[arg(long, value_name = "CMD")]
+        restore_data: Option<String>,
     },
     /// List paths
     List {
@@ -946,6 +967,12 @@ pub enum PathCommand {
         /// Post-write command (empty value removes it)
         #[arg(short, long)]
         restart: Option<String>,
+        /// Command that runs before a deploy writes, and copies the data to $TURNOUT_BACKUP (empty value removes it)
+        #[arg(long, value_name = "CMD")]
+        before: Option<String>,
+        /// Command that puts such a copy back, run only by --with-data (empty value removes it)
+        #[arg(long, value_name = "CMD")]
+        restore_data: Option<String>,
     },
     /// Remove a path, and the targets that deploy into it; the directory on the server is untouched
     Remove {

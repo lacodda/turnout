@@ -377,6 +377,29 @@ pub struct Path {
     /// Command run on the server after upload, e.g. a service restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart: Option<String>,
+    /// Command run there before a deploy writes anything, while the old build
+    /// still runs: what copies the stand's data to `$TURNOUT_BACKUP` (v1.11.0,
+    /// see [`crate::stand_data`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// Command that puts such a copy back, run only when asked to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_data: Option<String>,
+}
+
+impl Path {
+    /// Take from the app's turnout.json what the catalog leaves empty: a path
+    /// with no restart of its own runs the file's. What copies the data and
+    /// what puts it back are one pair - a path that names either names both,
+    /// since the file's command would not read the path's copy.
+    pub fn fill_from(&mut self, stand: &crate::described::Stand) {
+        if self.restart.is_none() {
+            self.restart = Some(stand.restart.clone());
+        }
+        if self.before.is_none() && self.restore_data.is_none() {
+            (self.before, self.restore_data) = (stand.before.clone(), stand.restore_data.clone());
+        }
+    }
 }
 
 /// A named deploy target: which app goes to which server, as whom, and where.

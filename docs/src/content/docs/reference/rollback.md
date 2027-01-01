@@ -9,6 +9,7 @@ sidebar:
 turnout rollback [TARGET]
 turnout rollback [TARGET] --to DEPLOY
 turnout rollback --group GROUP@PROFILE
+turnout rollback ... --with-data [--no-before]
 ```
 
 Sends the build an earlier deploy sent - the very archive, kept on this machine - to the same stand again, through the same checklist a deploy runs: a backup when the target has a [health check](/turnout/reference/target/#health-check), the upload, the restart, the check, and a rollback of the rollback if that fails.
@@ -17,6 +18,8 @@ Sends the build an earlier deploy sent - the very archive, kept on this machine 
 | --- | --- |
 | `--to DEPLOY` | The deploy whose build to send, as [`turnout history`](/turnout/reference/history/) numbers it (`12` or `#12`) |
 | `--group GROUP@PROFILE` | Take a [group](#a-whole-group) back as one |
+| `--with-data` | Put the stand's data back too - see [With the data](#with-the-data) |
+| `--no-before` | Do not run the path's `--before` command: the data as it is now is not copied |
 
 ## Back one step
 
@@ -64,6 +67,18 @@ That is the difference from [`turnout restore`](/turnout/reference/backup/#resto
 - **The history is this machine's**, so the build of a deploy made elsewhere is not here to send.
 
 Every rollback is a deploy of its own: it is recorded with its number, shows as `deployed (rollback to #12)` in the history, and fails - and is rolled back - the same way any deploy does.
+
+## With the data
+
+```bash
+turnout rollback myapp-prod --with-data
+```
+
+On a stand whose path says [how its data is copied](/turnout/concepts/stand-data/), every deploy leaves a copy of the data as the build before it left it. Without the flag a rollback leaves the data alone and names that copy; with it, the copy goes back after the files and before the restart. The copy is the one the **next deploy after that build** took, so the build finds the data it last worked with, and what came after is lost to it - which is why it has to be asked for.
+
+Everything that can say no is asked before the first write: whether the path says how to put a copy back, whether the next deploy took one, whether it is still on the server. The data as it is now is copied first, and put back again if the check fails after all.
+
+With `--group`, every stand of the group that copies its data goes back with it; the others go back as ever.
 
 ## A whole group
 

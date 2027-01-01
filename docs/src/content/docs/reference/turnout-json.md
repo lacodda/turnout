@@ -47,7 +47,7 @@ What the file says is the project's: the same for everyone, so it lives in the r
 | what a build leaves (`dist`, and `dists` per build type) | the gateway port's number |
 | the variable it reads the backend's address from, its dotenv file | the servers the app may use |
 | a pinned dev port | a dev port turnout assigned, when the file pins none |
-| the stand: its port, restart and health path | which server it is on, who logs in, where files land |
+| the stand: its port, restart, health path and how its data is copied | which server it is on, who logs in, where files land |
 
 `app edit` and `app add` refuse a flag that says otherwise than the file - `--dist` (and `--dist TYPE=DIR`), `--env-var`, `--env-file`, a `--dev-port` the file pins, a `--command` the file names - with the file as the place to change it: the file would win on the next read anyway. A flag that says the same as the file passes, so a script written before the project had its file keeps working. The rest is the flags' as for any app: `--port` (the number, when the file names `env_var`), `--dev-port` (when the file pins none), `--command` under a name of your own, the allowed servers.
 
@@ -66,6 +66,8 @@ What the file says is the project's: the same for everyone, so it lives in the r
 | `dev_port` | The port the dev server is pinned to; leave it out and the first `turnout dev` assigns one |
 | `stand.port` | The port the stand answers on, at its server's host. Every command turnout runs on the stand gets it as `STAND_PORT` |
 | `stand.restart` | What puts an upload to work, run in the directory it landed in |
+| `stand.before` | What copies the stand's data to `$TURNOUT_BACKUP` before a deploy writes, run in the deploy directory while the old build still runs - see [A stand's data](/turnout/concepts/stand-data/) |
+| `stand.restore_data` | What puts such a copy back, run only when `--with-data` asks; needs `stand.before` |
 | `stand.health` | The path under the stand's address that answers below 400 when it works, asked after every deploy |
 | `stand.image` | What builds the stand's image without replacing what runs - read by [`lyrn stand image`](https://lyrn.lacodda.com/reference/stand/) |
 | `stand.seed` | What fills the stand with made-up data for a demonstration - `lyrn stand seed` |
@@ -109,6 +111,7 @@ A project that builds in more than one way names each build as a command, and th
 A [target](/turnout/reference/target/) of an app whose file describes a stand takes from the file what the target and its path leave empty:
 
 - **the restart** - a path with no restart of its own runs `stand.restart`;
+- **the copy of its data** - a path with neither `--before` nor `--restore-data` of its own runs the file's two;
 - **the address** - `http://HOST:PORT`, the host of the server's URL and the stand's port, for [`open`](/turnout/reference/open/) and the health check;
 - **the health check** - `stand.health`, asked after every deploy; a deploy that fails it is rolled back.
 
@@ -122,7 +125,7 @@ turnout deploy demo-svc-home
 
 None of it is copied into the target: change the port in the file and the next deploy restarts and asks the stand on the new one. A value set on the target or its path by hand - an address behind a proxy (`--url https://svc.example.com`), a health command, another path's own restart - is the catalog's and stays. `target show` says which values come from turnout.json.
 
-Every command turnout runs on the stand for the app - the restart, a health command, [`exec`](/turnout/reference/exec/) on its target - gets `STAND_PORT` set to the stand's port, so a compose file can publish `${STAND_PORT:-8080}` and the number lives in turnout.json alone. On a Windows server the variable is set for the commands the line starts; `%STAND_PORT%` written in the same line is expanded by `cmd.exe` before it is set.
+Every command turnout runs on the stand for the app - the restart, a health command, [`exec`](/turnout/reference/exec/) on its target - gets `STAND_PORT` set to the stand's port, so a compose file can publish `${STAND_PORT:-8080}` and the number lives in turnout.json alone. On a Windows server the command writes it as its shell does: `%STAND_PORT%`, or `$env:STAND_PORT` where PowerShell answers.
 
 ## When the file does not read
 

@@ -205,6 +205,37 @@ impl Dialect {
         }
     }
 
+    /// Delete each of `paths` with everything in it, file or directory,
+    /// saying nothing about the ones that were not there. What would not go is
+    /// an error on POSIX only: the caller lists the directory again.
+    pub fn remove_trees(&self, paths: &[&str]) -> String {
+        match self {
+            Dialect::Posix => {
+                let quoted: Vec<String> = paths.iter().map(|path| self.quote(path)).collect();
+                format!("rm -rf -- {}", quoted.join(" "))
+            }
+            // `rd` takes a directory and `del` a file; asked of the other
+            // kind, each says so to nobody and leaves it alone.
+            Dialect::Windows | Dialect::PowerShell => {
+                let removals: Vec<String> = paths
+                    .iter()
+                    .map(|path| self.quote(&path.replace('/', "\\")))
+                    .map(|quoted| format!("rd /s /q {quoted} >nul 2>&1 & del /f /q {quoted} >nul 2>&1"))
+                    .collect();
+                format!("({} & (call ))", removals.join(" & "))
+            }
+        }
+    }
+
+    /// Take every account but the owner's rights to `path` and all in it
+    /// away. `None` on Windows, where it has its directory's ACL.
+    pub fn owner_only(&self, path: &str) -> Option<String> {
+        match self {
+            Dialect::Posix => Some(format!("chmod -R go-rwx {}", self.quote(path))),
+            Dialect::Windows | Dialect::PowerShell => None,
+        }
+    }
+
     /// Delete every file of `paths` that will go, then print the ones still
     /// there, one per line. Never fails: what could not go is the answer, as
     /// [`Dialect::clear_dir_listing_the_rest`] answers for a whole directory.
@@ -332,11 +363,15 @@ impl Dialect {
     /// Exported in front of the command rather than written into a file: the
     /// variable is this run's, and the command line is the one place both a
     /// detached restart and a health command go through. `value` is a word
-    /// turnout makes (a port), never something a user typed.
+    /// turnout makes (a port) or a path [`Dialect::reject_unquotable`] passed.
+    ///
+    /// `cmd.exe` fills in a whole line before it runs any of it, so a `%NAME%`
+    /// in the command would be read before the `set` in front of it has run.
+    /// It is filled in here instead, as text, the way `cmd.exe` would have.
     pub fn with_variable(&self, name: &str, value: &str, command: &str) -> String {
         match self {
             Dialect::Posix => format!("export {name}={} && {command}", self.quote(value)),
-            Dialect::Windows => format!("set \"{name}={value}\" && {command}"),
+            Dialect::Windows => format!("set \"{name}={value}\" && {}", filled_in(command, name, value)),
             Dialect::PowerShell => format!("$env:{name} = {}; {command}", powershell_literal(value)),
         }
     }
@@ -662,6 +697,20 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// `command` with every `%name%` in it replaced by `value`, in whatever case
+/// it is written: `cmd.exe` does not tell them apart.
+fn filled_in(command: &str, name: &str, value: &str) -> String {
+    let written = format!("%{}%", name.to_ascii_uppercase());
+    let upper = command.to_ascii_uppercase();
+    let (mut filled, mut from) = (String::new(), 0);
+    while let Some(at) = upper[from..].find(&written) {
+        filled.push_str(&command[from..from + at]);
+        filled.push_str(value);
+        from += at + written.len();
+    }
+    filled + &command[from..]
 }
 
 #[cfg(test)]

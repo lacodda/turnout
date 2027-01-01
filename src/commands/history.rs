@@ -99,6 +99,12 @@ pub struct DeployView {
     pub dirty: bool,
     /// The build type that went out; `null` for the default build.
     pub build_type: Option<String>,
+    /// What the path's command did before anything was written.
+    pub before: Option<Restart>,
+    /// The copy of the stand's data it left, by its name beside the backups.
+    pub data_copy: Option<String>,
+    /// The copy of the data this deploy put back.
+    pub data_from: Option<String>,
     pub restart: Option<Restart>,
     pub check: Option<Check>,
     /// The deploy whose build this one sent again.
@@ -136,6 +142,9 @@ fn view(store: &history::Store, record: &Record) -> DeployView {
         commit: record.commit.as_ref().map(|commit| commit.sha.clone()),
         dirty: record.commit.as_ref().is_some_and(|commit| commit.dirty),
         build_type: record.build_type.clone(),
+        before: record.before.clone(),
+        data_copy: record.data_copy.clone(),
+        data_from: record.data_from.clone(),
         restart: record.restart.clone(),
         check: record.check.clone(),
         rollback_of: record.rollback_of,
@@ -198,6 +207,7 @@ impl DeployView {
             Outcome::Partial if check_failed => "uploaded, check failed".to_string(),
             // Writing began and did not finish: part of the build is there.
             Outcome::Partial => "upload failed part-way".to_string(),
+            Outcome::Failed if self.before.as_ref().is_some_and(|before| !before.ok) => "stopped by the command before it".to_string(),
             Outcome::Failed => "failed".to_string(),
         }
     }
@@ -303,14 +313,29 @@ fn detail(view: &DeployView) -> String {
     if let Some(error) = &view.error {
         lines.push(format!("  Error:     {}", indent(error, "             ")));
     }
+    if let Some(before) = &view.before {
+        lines.extend(command_lines("Before:", before));
+    }
+    if let Some(copy) = &view.data_copy {
+        lines.push(format!("  Data:      copied to {copy} before it"));
+    }
+    if let Some(copy) = &view.data_from {
+        lines.push(format!("  Data:      put back from {copy}"));
+    }
     if let Some(restart) = &view.restart {
-        let word = if restart.ok { "ran" } else { "failed" };
-        lines.push(format!("  Restart:   {} ({word})", restart.command));
-        if !restart.output.trim().is_empty() {
-            lines.push(format!("    {}", indent(restart.output.trim_end(), "    ")));
-        }
+        lines.extend(command_lines("Restart:", restart));
     }
     lines.join("\n")
+}
+
+/// A command of the stand's: what it was, how it ended, what it printed.
+fn command_lines(name: &str, command: &Restart) -> Vec<String> {
+    let word = if command.ok { "ran" } else { "failed" };
+    let mut lines = vec![format!("  {name:<10} {} ({word})", command.command)];
+    if !command.output.trim().is_empty() {
+        lines.push(format!("    {}", indent(command.output.trim_end(), "    ")));
+    }
+    lines
 }
 
 /// Every line after the first set under the first.

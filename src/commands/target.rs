@@ -357,6 +357,11 @@ pub struct TargetView {
     /// How a deploy proves it worked - the target's check or the one its
     /// app's turnout.json asks; `null` when it is not checked.
     pub health: Option<HealthView>,
+    /// What a deploy runs there before it writes, and what puts the copy of
+    /// the data back - the path's, or the ones the app's turnout.json names;
+    /// `null` when neither does.
+    pub before: Option<String>,
+    pub restore_data: Option<String>,
     /// The stand the app's turnout.json describes: its port, and what fills
     /// what the target and its path leave empty. `null` for an app with none.
     pub stand: Option<StandView>,
@@ -377,6 +382,16 @@ pub struct TargetView {
     /// Whether that number is the default rather than the target's own.
     #[serde(skip)]
     keeps_default: bool,
+}
+
+/// A target's path with what its app's turnout.json fills in: the commands a
+/// deploy there runs.
+fn runs(path: Option<&crate::model::Path>, stand: Option<&crate::described::Stand>) -> Option<crate::model::Path> {
+    let mut path = path?.clone();
+    if let Some(stand) = stand {
+        path.fill_from(stand);
+    }
+    Some(path)
 }
 
 /// What a target takes from its app's turnout.json.
@@ -452,6 +467,8 @@ pub fn views() -> Result<Vec<TargetView>> {
             dir: path.map(|p| p.dir.clone()),
             address: server.map(|server| target.address(server, stand)),
             health: target.health_check(stand).map(HealthView::from),
+            before: runs(path, stand).and_then(|path| path.before),
+            restore_data: runs(path, stand).and_then(|path| path.restore_data),
             stand: stand.map(|stand| StandView {
                 port: stand.port,
                 restart: path.filter(|p| p.restart.is_none()).map(|_| stand.restart.clone()),
@@ -528,6 +545,14 @@ fn show(name: &str, format: Format) -> Result<()> {
                     crate::described::PORT_VARIABLE,
                     crate::described::FILE
                 ),
+                None => String::new(),
+            },
+            match &target.before {
+                Some(before) => format!("  Before:     {before} - run before a deploy writes, with {}", crate::stand_data::VARIABLE),
+                None => String::new(),
+            },
+            match &target.restore_data {
+                Some(restore) => format!("  Data back:  {restore} - run by --with-data"),
                 None => String::new(),
             },
             match &target.health {

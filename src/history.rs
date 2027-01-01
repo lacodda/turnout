@@ -186,6 +186,16 @@ pub struct Record {
     /// builds beside this - the history is where a build's version lives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_type: Option<String>,
+    /// What the path's command did before anything was written (v1.11.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Restart>,
+    /// The copy of the stand's data that command left, by its name beside the
+    /// backups: the data as the build before this one left it (v1.11.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_copy: Option<String>,
+    /// The copy this deploy put back: a rollback with the data (v1.11.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart: Option<Restart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -473,6 +483,16 @@ pub fn previous<'a>(records: &'a [Record], server: &str, dir: &str) -> Result<&'
     })
 }
 
+/// The deploy that took `record`'s build off its stand: the copy it made
+/// before writing is the data as that build left it. One that was rolled back
+/// in between is passed over - the stand went on with `record`'s build, and
+/// put more into its data since.
+pub fn followed_by<'a>(records: &'a [Record], record: &Record) -> Option<&'a Record> {
+    records
+        .iter()
+        .find(|later| later.id > record.id && later.on(&record.server, &record.dir) && later.outcome.wrote())
+}
+
 /// The newest deploy that went through on `record`'s stand before it.
 fn before<'a>(records: &'a [Record], record: &Record) -> Option<&'a Record> {
     records
@@ -695,6 +715,9 @@ pub(crate) mod tests {
             version: None,
             commit: None,
             build_type: None,
+            before: None,
+            data_copy: None,
+            data_from: None,
             restart: None,
             check: None,
             build: build.map(str::to_string),

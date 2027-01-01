@@ -255,6 +255,8 @@ fn choose_path(paths: &mut Vec<crate::model::Path>, current: Option<&str>) -> Re
         name: name.clone(),
         dir: crate::model::normalize_remote_path(dir.trim()),
         restart: if restart.trim().is_empty() { None } else { Some(restart.trim().to_string()) },
+        before: None,
+        restore_data: None,
     });
     paths.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(name)

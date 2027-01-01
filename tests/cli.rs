@@ -5967,6 +5967,73 @@ fn rollback_says_why_it_cannot_send_a_build() {
         .stderr(predicate::str::contains("somewhere it never ran"));
 }
 
+/// What copies a stand's data and what puts the copy back are one pair: kept
+/// with the path, shown where the path and the target are, taken away with an
+/// empty value - and `--with-data` says what is missing before it dials.
+#[test]
+fn a_path_says_how_its_data_is_copied_and_put_back() {
+    let (dir, project) = workspace();
+    add_staging(dir.path());
+    add_credential(dir.path());
+    let path = |args: &[&str]| turnout(dir.path()).arg("path").args(args).assert();
+    path(&["add", "wwwroot", "--dir", "/var/www/myapp", "--restore-data", "sh load.sh"])
+        .failure()
+        .stderr(predicate::str::contains("--before"));
+    path(&["add", "wwwroot", "--dir", "/var/www/myapp", "--restart", "sh up.sh"]).success();
+    turnout(dir.path()).args(["app", "add", "myapp", "--path"]).arg(&project).assert().success();
+    turnout(dir.path())
+        .args([
+            "target",
+            "add",
+            "--app",
+            "myapp",
+            "--server",
+            "staging",
+            "--credential",
+            "deploy",
+            "--path",
+            "wwwroot",
+        ])
+        .assert()
+        .success();
+    write_deploy(dir.path(), a_deploy(1, "deployed", None));
+    write_deploy(dir.path(), a_deploy(2, "deployed", None));
+    let refused = |args: &[&str], why: &str| {
+        turnout(dir.path())
+            .args(args)
+            .arg("--with-data")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(why));
+    };
+    let named = "turnout path edit wwwroot --restore-data CMD";
+    refused(&["restore", "myapp-staging"], named);
+    refused(&["rollback", "--to", "1"], named);
+
+    path(&["edit", "wwwroot", "--before", "sh copy.sh", "--restore-data", "sh load.sh"]).success();
+    path(&["show", "wwwroot"]).success().stdout(
+        predicate::str::contains("Before:    sh copy.sh")
+            .and(predicate::str::contains("After:     sh up.sh"))
+            .and(predicate::str::contains("Data back: sh load.sh")),
+    );
+    refused(&["rollback", "--to", "1"], "no copy of the data was made before it");
+    refused(&["rollback", "--to", "2"], "nothing was deployed after #2");
+    let shown = turnout(dir.path()).args(["target", "show", "myapp-staging", "--json"]).assert().success();
+    let target: serde_json::Value = serde_json::from_slice(&shown.get_output().stdout).unwrap();
+    assert_eq!(
+        (&target["before"], &target["restore_data"]),
+        (&"sh copy.sh".into(), &"sh load.sh".into()),
+        "{target:#}"
+    );
+    path(&["edit", "wwwroot", "--before", ""])
+        .failure()
+        .stderr(predicate::str::contains("needs one that copies it first"));
+    path(&["edit", "wwwroot", "--before", "", "--restore-data", ""]).success();
+    let shown = path(&["show", "wwwroot", "--json"]).success();
+    let shown: serde_json::Value = serde_json::from_slice(&shown.get_output().stdout).unwrap();
+    assert!(shown["before"].is_null() && shown["restore_data"].is_null(), "every key, always: {shown:#}");
+}
+
 /// How many backups a stand keeps is the target's to say; zero is refused,
 /// since removing them all is a command and not a setting.
 #[test]

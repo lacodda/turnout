@@ -33,6 +33,7 @@ turnout consist front@stage        # web-stage and api-stage, or neither
 | `-b, --backup` | Archive each remote directory before touching it, and keep the archives |
 | `-c, --clear` | Leave each directory holding its build and nothing else |
 | `-A, --no-archive` | Upload file by file instead of one archive per app |
+| `--no-before` | Do not run the paths' `--before` commands this time: no stand's [data is copied](/turnout/concepts/stand-data/) |
 | `--diff` | Show what each deploy would change, and write nothing |
 | `--json` | With `--diff`: print the comparisons as JSON, one object per target |
 | `-o, --open` | Open every stand in the browser - once the whole group is through |

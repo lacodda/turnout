@@ -299,6 +299,24 @@ impl Consist {
             };
             eprintln!("  {name:width$}  {said}");
         }
+        // Files went back, and data never does by itself: which stands that
+        // concerns, and where the copies are.
+        let wrote = sent
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (index, *id))
+            .chain((failed.outcome == Outcome::Partial).then_some((failed.index, failed.id)));
+        let records = means.store.all().unwrap_or_default();
+        for (index, id) in wrote {
+            let copy = records
+                .iter()
+                .find(|record| Some(record.id) == id)
+                .and_then(|record| record.data_copy.as_deref());
+            if let Some(copy) = copy {
+                let target = cars[index].target;
+                eprintln!("  {}: {}", label(target), crate::stand_data::left_as_is(target, copy));
+            }
+        }
         let named = |wanted: fn(&Fate) -> bool| -> Vec<String> {
             cars.iter()
                 .zip(&fates)
@@ -385,6 +403,7 @@ impl Car<'_> {
             backup: asked.backup && held.is_none(),
             clear: asked.clear,
             no_archive: asked.no_archive,
+            no_before: asked.no_before,
             held,
         }
     }
@@ -430,6 +449,7 @@ impl Car<'_> {
                     env: self.env.clone(),
                     remove,
                     rollback_of: Some(*before),
+                    data: None,
                     group: Some(group.to_string()),
                     run,
                 };
@@ -439,7 +459,7 @@ impl Car<'_> {
                 }
             }
             WayBack::Backup(name) => {
-                let back = deploy::put_back(target, name, &format!("{culprit} failed, and {group} goes as one"), means);
+                let back = deploy::put_back(target, name, None, &format!("{culprit} failed, and {group} goes as one"), means);
                 // The record said the stand runs this deploy, and a later
                 // rollback would believe it.
                 if back.files
@@ -622,6 +642,12 @@ pub(crate) mod tests {
         /// The post-write command of the API's path.
         pub fn restart_the_api(&mut self, command: Option<&str>) {
             self.consist.targets[1].path.restart = command.map(str::to_string);
+        }
+
+        /// What copies the API's data before a deploy, and what puts it back.
+        pub fn the_api_keeps_data(&mut self, before: &str, restore: &str) {
+            let path = &mut self.consist.targets[1].path;
+            (path.before, path.restore_data) = (Some(before.into()), Some(restore.into()));
         }
 
         pub fn site(&self, app: &str) -> PathBuf {

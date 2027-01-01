@@ -22,17 +22,21 @@ turnout target add --app myapp --server staging --credential prod-deploy --path 
 ## add
 
 ```bash
-turnout path add [NAME] [--dir DIR] [--restart CMD]
+turnout path add [NAME] [--dir DIR] [--restart CMD] [--before CMD] [--restore-data CMD]
 ```
 
 | Flag | Short | Description |
 | --- | --- | --- |
 | `--dir` | `-d` | Absolute directory on the server |
 | `--restart` | `-r` | Command to run on the server after writing here |
+| `--before` | | Command to run there before a deploy writes anything; it copies the stand's data to `$TURNOUT_BACKUP` - see [A stand's data](/turnout/concepts/stand-data/) |
+| `--restore-data` | | Command that puts such a copy back, run only when `--with-data` asks for it; needs `--before` |
 
 With `NAME` or `--dir` missing, an interactive wizard asks for each field.
 
 The `--restart` command runs **in the deploy directory itself**, not in the SSH home directory - it is the natural place to run it from, and a command written before this changed keeps working since a second `cd` to the same place is harmless. So `docker compose up -d` is enough; it no longer needs its own `cd /var/www/myapp &&` in front.
+
+`--before` and `--restore-data` run there too. They are for a stand that keeps a database: a deploy does not begin until the copy is there, and a rollback can take the data back with the build. [A stand's data](/turnout/concepts/stand-data/) has the whole story, with the commands for SQLite and PostgreSQL.
 
 The directory is **on the server**, so it must be absolute. Both kinds are accepted, matching the servers the path is used on:
 
@@ -79,6 +83,7 @@ Omit the name on a terminal and turnout offers a [picker](/turnout/concepts/pick
 turnout path edit wwwroot --dir /srv/www/myapp
 turnout path edit wwwroot --restart "systemctl reload nginx"
 turnout path edit wwwroot --restart ""     # run nothing after writing
+turnout path edit wwwroot --before 'sh deploy/copy-data.sh' --restore-data 'sh deploy/restore-data.sh'
 turnout path edit wwwroot                  # interactive wizard
 ```
 
@@ -86,6 +91,8 @@ turnout path edit wwwroot                  # interactive wizard
 | --- | --- | --- |
 | `--dir` | `-d` | Absolute directory on the server |
 | `--restart` | `-r` | Post-write command (empty value removes it) |
+| `--before` | | Command that runs before a deploy writes and copies the data (empty value removes it) |
+| `--restore-data` | | Command that puts such a copy back (empty value removes it) |
 
 Editing a path changes it for every server that uses it - which is the point, and worth remembering before widening one.
 

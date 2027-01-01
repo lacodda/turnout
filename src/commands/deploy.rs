@@ -16,6 +16,7 @@ use crate::progress::{self, Step, Transfer, human_bytes, human_duration, rate};
 use crate::remote::{self, Resolved};
 use crate::shell::Dialect;
 use crate::ssh::Session;
+use crate::stand_data::{self, Refill};
 use crate::store;
 
 /// How far a deploy got before it failed.
@@ -35,6 +36,9 @@ enum Reached {
     Writing,
     /// The files are on the server, and the post-write command did not finish.
     Uploaded,
+    /// The files are on the server, and the data that goes with them was not
+    /// put back, or only in part.
+    Refilling,
     /// The deploy failed its check and the stand was put back as it was; the
     /// error says so itself.
     RolledBack,
@@ -58,6 +62,10 @@ impl Reached {
                 ),
                 None => format!("The files are already in {}; the deploy failed after writing them.", path.dir),
             }),
+            Reached::Refilling => Some(format!(
+                "The files are already in {}, and the service was not restarted: its data is in between, and so is the stand.",
+                path.dir
+            )),
         }
     }
 }
@@ -84,6 +92,7 @@ impl DeployFlags {
             backup: self.backup,
             clear: self.clear,
             no_archive: self.no_archive,
+            no_before: self.no_before,
             held: None,
         }
     }
@@ -413,6 +422,9 @@ pub struct Shipment<'a> {
     pub remove: Vec<String>,
     /// The deploy whose build this one sends again.
     pub rollback_of: Option<u64>,
+    /// The copy of the stand's data to put back once the files are there, by
+    /// its name beside the backups.
+    pub data: Option<String>,
     /// The group this goes out with, as `GROUP@PROFILE`.
     pub group: Option<String>,
     /// The run of that group: the number of its first deploy, `None` for the
@@ -428,6 +440,7 @@ impl<'a> Shipment<'a> {
             env: None,
             remove: Vec::new(),
             rollback_of: None,
+            data: None,
             group: None,
             run: None,
         }
@@ -446,17 +459,30 @@ pub struct After {
 /// explains and the record keeps.
 struct Report<'a> {
     reached: Reached,
+    prior: Prior,
+    /// The copy the data was put back from.
+    data_from: Option<String>,
     restart: Option<history::Restart>,
     check: Option<history::Check>,
     /// What to do the moment writing to the stand begins, before the first
     /// byte of it.
-    begin: Option<Box<dyn FnOnce() + 'a>>,
+    begin: Option<Box<dyn FnOnce(&Prior) + 'a>>,
+}
+
+/// What there is to say of a deploy before it writes: the path's command, and
+/// the copy of the data it left.
+#[derive(Default)]
+struct Prior {
+    before: Option<history::Restart>,
+    data: Option<String>,
 }
 
 impl Default for Report<'_> {
     fn default() -> Self {
         Self {
             reached: Reached::BeforeUpload,
+            prior: Prior::default(),
+            data_from: None,
             restart: None,
             check: None,
             begin: None,
@@ -469,7 +495,7 @@ impl Report<'_> {
     fn writing(&mut self) {
         self.reached = Reached::Writing;
         if let Some(begin) = self.begin.take() {
-            begin();
+            begin(&self.prior);
         }
     }
 }
@@ -549,14 +575,14 @@ pub fn ship(target: &Resolved, shipment: &Shipment, options: &Options, means: &M
     let mut report = Report {
         // In the history from here on, not only once it is over: Ctrl+C has
         // no "after", and a stand left half-way has to be known for one.
-        begin: Some(Box::new(|| begun.set(entry.begin().ok()))),
+        begin: Some(Box::new(|prior| begun.set(entry.begin(prior).ok()))),
         ..Report::default()
     };
     let result = deploy_over_ssh(target, shipment, options, &mut report, &connect);
     let outcome = match (&result, report.reached) {
         (Ok(_), _) => Outcome::Deployed,
         (Err(_), Reached::RolledBack) => Outcome::RolledBack,
-        (Err(_), Reached::Writing | Reached::Uploaded) => Outcome::Partial,
+        (Err(_), Reached::Writing | Reached::Uploaded | Reached::Refilling) => Outcome::Partial,
         (Err(_), Reached::BeforeUpload) => Outcome::Failed,
     };
     let id = entry.finish(begun.take(), &report, outcome, clock.elapsed(), result.as_ref().err());
@@ -585,10 +611,13 @@ pub fn ship(target: &Resolved, shipment: &Shipment, options: &Options, means: &M
 /// Put a target's stand back on a backup taken before it was deployed to:
 /// the files, the restart and the check, as a deploy that failed its check
 /// does - only later, because what failed was another target of its group.
-pub fn put_back(target: &Resolved, backup: &str, why: &str, means: &Means) -> PutBack {
+///
+/// `data` is the copy of the stand's data to put back with them, when that
+/// was asked for.
+pub fn put_back(target: &Resolved, backup: &str, data: Option<Refill>, why: &str, means: &Means) -> PutBack {
     progress::intro(format!("Putting {} back: {why}", label(target)));
     let mut reached = Reached::Uploaded;
-    let result = put_back_over_ssh(target, backup, means, &mut reached);
+    let result = put_back_over_ssh(target, backup, data, means, &mut reached);
     let files = reached == Reached::RolledBack;
     match &result {
         Ok(_) => progress::outro(format!("{} is back on what it ran before", label(target))),
@@ -607,14 +636,17 @@ pub struct PutBack {
     pub result: Result<String>,
 }
 
-fn put_back_over_ssh(target: &Resolved, backup: &str, means: &Means, reached: &mut Reached) -> Result<String> {
+fn put_back_over_ssh(target: &Resolved, backup: &str, data: Option<Refill>, means: &Means, reached: &mut Reached) -> Result<String> {
     let connect = || (means.connect)(target);
     let where_to = target.connection_label();
     let step = Step::start(format!("Connecting to {where_to} ..."));
     let mut session = connect()?;
     let dialect = remote::dialect(&session, &target.server);
     step.done(format!("Connected to {where_to}"));
-    let after = roll_back(&mut session, dialect, target, backup, &connect, reached)?;
+    if let Some(refill) = &data {
+        refill.make_ready(&mut session, dialect, target, &connect)?;
+    }
+    let after = roll_back(&mut session, dialect, target, backup, data.map(|refill| refill.copy), &connect, reached)?;
     // It stays, as the one a failed check rolled back to does - and counts
     // against what the stand keeps.
     crate::commands::backup::keep_only(&session, dialect, target);
@@ -639,8 +671,9 @@ struct Entry<'a> {
 impl Entry<'_> {
     /// Write the record a deploy that is stopped here leaves behind, with its
     /// build: that is what tells a later rollback which files arrived.
-    fn begin(&self) -> Result<history::Record> {
+    fn begin(&self, prior: &Prior) -> Result<history::Record> {
         let mut record = self.record(Outcome::Begun)?;
+        (record.before, record.data_copy) = (prior.before.clone(), prior.data.clone());
         self.store.add(&mut record)?;
         Ok(record)
     }
@@ -652,6 +685,8 @@ impl Entry<'_> {
             let mut record = self.record(outcome)?;
             record.millis = took.as_millis() as u64;
             record.error = error.map(|err| history::brief(&format!("{err:#}")));
+            (record.before, record.data_copy) = (report.prior.before.clone(), report.prior.data.clone());
+            record.data_from = report.data_from.clone();
             record.restart = report.restart.clone();
             record.check = report.check.clone();
             match &begun {
@@ -708,6 +743,9 @@ impl Entry<'_> {
             version: artifact.source.version.clone(),
             commit: artifact.source.commit.clone(),
             build_type: artifact.build_type.clone(),
+            before: None,
+            data_copy: None,
+            data_from: None,
             restart: None,
             check: None,
             build,
@@ -813,6 +851,7 @@ pub(crate) fn flags_for(flags: &DeployFlags) -> Vec<&'static str> {
         (flags.backup, "--backup"),
         (flags.clear, "--clear"),
         (flags.no_archive, "--no-archive"),
+        (flags.no_before, "--no-before"),
     ]
     .into_iter()
     .filter_map(|(on, flag)| on.then_some(flag))
@@ -850,6 +889,8 @@ pub struct Options {
     pub backup: bool,
     pub clear: bool,
     pub no_archive: bool,
+    /// Write without running the path's command first.
+    pub no_before: bool,
     /// A backup of the stand somebody took for this deploy already, and
     /// looks after: the deploy rolls back to it when its check fails, takes
     /// none of its own, and leaves it where it is.
@@ -888,6 +929,14 @@ fn deploy_over_ssh(target: &Resolved, shipment: &Shipment, options: &Options, re
     let dialect = remote::dialect(&session, server);
     step.done(format!("Connected to {where_to}"));
     remote::check_quotable(dialect, &[&path.dir])?;
+    if let Some(copy) = &shipment.data
+        && !remote::list_backups(&session, dialect, &path.dir)?.data.contains(copy)
+    {
+        bail!(
+            "the copy of the data {copy} is no longer in {} - without --with-data the files alone go back",
+            remote::backups_dir(&path.dir)
+        );
+    }
 
     let kept = if options.held.is_some() {
         Some(Kept::Held)
@@ -903,6 +952,20 @@ fn deploy_over_ssh(target: &Resolved, shipment: &Shipment, options: &Options, re
     };
     if kept == Some(Kept::Asked) && backup.is_some() {
         crate::commands::backup::keep_only(&session, dialect, target);
+    }
+
+    // Last of all that comes before the first write: what people put into the
+    // stand after the copy is in no copy.
+    if let Some(command) = &path.before
+        && let Err(err) = copy_data(&mut session, dialect, target, command, options, backup.as_deref(), connect, report)
+    {
+        refresh(&mut session, connect);
+        if kept == Some(Kept::ForRollback)
+            && let Some(name) = &backup
+        {
+            let _ = remote::remove_backup(&session, dialect, &path.dir, name);
+        }
+        return Err(err);
     }
 
     let files = match write_build(&session, dialect, shipment, path, options, report) {
@@ -927,6 +990,9 @@ fn deploy_over_ssh(target: &Resolved, shipment: &Shipment, options: &Options, re
                 {
                     let _ = remote::remove_backup(&session, dialect, &path.dir, name);
                 }
+                if let Some(copy) = report.prior.data.take() {
+                    let _ = stand_data::remove(&session, dialect, target, &copy);
+                }
                 return Err(err);
             }
             // Writing had begun: the stand holds part of this build, and that
@@ -941,7 +1007,20 @@ fn deploy_over_ssh(target: &Resolved, shipment: &Shipment, options: &Options, re
     };
     report.reached = Reached::Uploaded;
 
+    let refilled = match &shipment.data {
+        Some(copy) => {
+            report.reached = Reached::Refilling;
+            stand_data::put_back(&mut session, dialect, target, copy, connect).map(|()| {
+                report.reached = Reached::Uploaded;
+                report.data_from = Some(copy.clone());
+            })
+        }
+        None => Ok(()),
+    };
     let restarted = match &path.restart {
+        // Started on half of its data, a service does more harm than one that
+        // is still running what it had.
+        _ if refilled.is_err() => refilled,
         Some(restart) => {
             let result = run_restart(&mut session, dialect, path, restart, target.stand_port, connect);
             report.restart = Some(history::Restart::new(restart, &result));
@@ -950,7 +1029,9 @@ fn deploy_over_ssh(target: &Resolved, shipment: &Shipment, options: &Options, re
         None => Ok(()),
     };
     let Some(check) = &target.health else {
-        return restarted.map(|()| files);
+        restarted?;
+        prune_data(&session, dialect, target, report);
+        return Ok(files);
     };
     // A check is the owner's word for "this works"; a restart that failed is
     // as much a failed deploy as a check that does not pass.
@@ -988,11 +1069,58 @@ fn deploy_over_ssh(target: &Resolved, shipment: &Shipment, options: &Options, re
             if let Err(err) = remote::remove_backup(&session, dialect, &path.dir, &name) {
                 progress::warn(&format!("could not remove the rollback backup {name}: {err:#}"));
             }
+            prune_data(&session, dialect, target, report);
             Ok(files)
         }
-        (Ok(()), _) => Ok(files),
+        (Ok(()), _) => {
+            prune_data(&session, dialect, target, report);
+            Ok(files)
+        }
         (Err(why), None) => bail!("{why} - and this was the first deploy to {}, so there is nothing to roll back to", path.dir),
         (Err(why), Some(name)) => fail_and_roll_back(why, &mut session, dialect, target, &name, connect, report),
+    }
+}
+
+/// Run the path's command before the deploy writes, and keep what it said and
+/// left for the record.
+#[allow(clippy::too_many_arguments)]
+fn copy_data(
+    session: &mut Session,
+    dialect: Dialect,
+    target: &Resolved,
+    command: &str,
+    options: &Options,
+    archive: Option<&str>,
+    connect: &dyn Fn() -> Result<Session>,
+    report: &mut Report,
+) -> Result<()> {
+    let dir = &target.path.dir;
+    if options.no_before {
+        progress::warn(&format!("--no-before: `{command}` does not run, and the data is not copied"));
+        return Ok(());
+    }
+    if !remote::dir_exists(session, dialect, dir) {
+        progress::info(&format!("{dir} is not there yet: a first deploy has nothing for `{command}` to run before"));
+        return Ok(());
+    }
+    let taken = stand_data::take(session, dialect, target, command, archive, connect);
+    let said = taken.as_ref().map(|taken| taken.output.clone()).map_err(|err| anyhow::anyhow!("{err:#}"));
+    report.prior.before = Some(history::Restart::new(command, &said));
+    match taken {
+        Ok(taken) => {
+            report.prior.data = taken.copy;
+            Ok(())
+        }
+        Err(err) => Err(err.context(format!(
+            "the command before the deploy did not go through, and nothing was written to {dir} - `--no-before` deploys without it"
+        ))),
+    }
+}
+
+/// Let the copy this deploy took push out the oldest, as a backup does.
+fn prune_data(session: &Session, dialect: Dialect, target: &Resolved, report: &Report) {
+    if report.prior.data.is_some() {
+        crate::commands::backup::keep_only(session, dialect, target);
     }
 }
 
@@ -1249,7 +1377,21 @@ fn fail_and_roll_back(
     report: &mut Report,
 ) -> Result<u64> {
     progress::warn(&why);
-    let after = roll_back(session, dialect, target, backup, connect, &mut report.reached).with_context(|| {
+    // A deploy that put the data back from a copy takes that back as well: to
+    // the copy it made of the data just before. One that only sent a build
+    // leaves the data alone, whatever that build did to it on its way up, and
+    // says where the copy is.
+    let replaced = report.reached == Reached::Refilling || report.data_from.is_some();
+    let (refill, left) = match &report.prior.data {
+        Some(own) if replaced => (Some(own.as_str()), None),
+        Some(own) if report.reached == Reached::Uploaded => (None, Some(stand_data::left_as_is(target, own))),
+        None if replaced => (
+            None,
+            Some("the data stays as this rollback put it back: --no-before left no copy of what was there".to_string()),
+        ),
+        _ => (None, None),
+    };
+    let after = roll_back(session, dialect, target, backup, refill, connect, &mut report.reached).with_context(|| {
         format!(
             "{why}, and rolling back to {backup} failed too - the stand is in between; the backup is in {}",
             remote::backups_dir(&target.path.dir)
@@ -1258,7 +1400,8 @@ fn fail_and_roll_back(
     // The archive the stand went back to stays, as any kept backup does - and
     // counts against what the stand keeps.
     crate::commands::backup::keep_only(session, dialect, target);
-    bail!("{why} - rolled back to {backup}: {after}")
+    let left = left.map(|left| format!("\n{left}")).unwrap_or_default();
+    bail!("{why} - rolled back to {backup}: {after}{left}")
 }
 
 /// Take the backup a deploy needs, or say why there is none.
@@ -1324,6 +1467,7 @@ fn roll_back(
     dialect: Dialect,
     target: &Resolved,
     backup: &str,
+    data: Option<&str>,
     connect: &dyn Fn() -> Result<Session>,
     reached: &mut Reached,
 ) -> Result<String> {
@@ -1334,6 +1478,9 @@ fn roll_back(
     step.done(format!("Rolled back {} to {backup}", path.dir));
     if !left.is_empty() {
         progress::warn(&remote::not_removed_note(&path.dir, &left, "the backup's"));
+    }
+    if let Some(copy) = data {
+        stand_data::put_back(session, dialect, target, copy, connect)?;
     }
     if let Some(restart) = &path.restart {
         run_restart(session, dialect, path, restart, target.stand_port, connect)?;
@@ -1647,6 +1794,8 @@ pub(crate) mod tests {
             name: "wwwroot".into(),
             dir: "/var/www/site".into(),
             restart: restart.map(str::to_string),
+            before: None,
+            restore_data: None,
         }
     }
 
@@ -1752,6 +1901,8 @@ pub(crate) mod tests {
                 name: "site".into(),
                 dir: dir.into(),
                 restart: restart.map(str::to_string),
+                before: None,
+                restore_data: None,
             },
             target: Some("web-stand".into()),
             address: address.into(),
@@ -2647,6 +2798,7 @@ pub(crate) mod tests {
             artifact: &again,
             remove,
             rollback_of: Some(1),
+            data: None,
             group: None,
             run: None,
         };
