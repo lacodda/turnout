@@ -9,8 +9,9 @@
 # The release ritual runs it once per version, after the bump. The catalog is
 # made by the binary's own commands, through whatever its `--help` offers, so
 # an older release writes exactly the shape it wrote for its users. Nothing it
-# runs reaches a network or the OS keyring: the data directory is a fresh one,
-# secrets go to the insecure file backend, the update check is off.
+# runs reaches a network, the OS keyring or a password manager: the data
+# directory is a fresh one, secrets go to the insecure file backend, sefy is a
+# stand-in, the update check is off.
 param(
     [Parameter(Mandatory = $true)][string]$Binary,
     [string]$OutDir = (Join-Path $PSScriptRoot "../tests/fixtures/exports")
@@ -35,6 +36,12 @@ $env:TURNOUT_KEYRING = "insecure-file"
 $env:TURNOUT_UPDATE_CHECK = "0"
 $env:TURNOUT_TOASTS = Join-Path $sandbox "toasts.jsonl"
 
+# The place of a variable is tried once when it is set: this answers for the
+# one the fixture names, and a real vault is never asked.
+$sefy = Join-Path $sandbox "sefy.cmd"
+Set-Content -Path $sefy -Value "@echo off", "set SMTP_PASSWORD=fixture", "`"$Binary`" hand-over SMTP_PASSWORD"
+$env:TURNOUT_SEFY = $sefy
+
 # Every call gets a piped stdin: on a terminal the wizards would ask instead of
 # taking the flags, and `pass set` and `export --with-secrets` read their
 # secret from stdin when it is not a terminal.
@@ -49,6 +56,7 @@ function Help([string[]]$command) { (& $Binary @command --help 2>&1) -join "`n" 
 try {
     $appHelp = Help @("app", "add")
     $credentialHelp = Help @("credential", "add")
+    $pathHelp = Help @("path", "add")
     $targetHelp = Help @("target", "add")
     $topHelp = Help @()
 
@@ -72,7 +80,12 @@ try {
     Invoke-Turnout "" @("server", "add", "prod", "--url", "https://app.example.com", "--host", "deploy.example.com:2222", "--credential", "ci-key")
     Invoke-Turnout "" @("server", "add", "lab", "--url", "https://lab.example.com", "--insecure")
 
-    Invoke-Turnout "" @("path", "add", "site", "--dir", "/var/www/site", "--restart", "systemctl restart site")
+    $site = @("path", "add", "site", "--dir", "/var/www/site", "--restart", "systemctl restart site")
+    # What copies a stand's data and puts it back (v1.11+).
+    if ($pathHelp -match "--restore-data") {
+        $site += "--before", 'sqlite3 ../site.db ".backup $TURNOUT_BACKUP"', "--restore-data", 'cp "$TURNOUT_BACKUP" ../site.db'
+    }
+    Invoke-Turnout "" $site
     Invoke-Turnout "" @("path", "add", "api-dir", "--dir", "/srv/api")
 
     # `web` names every field its release has a flag for. `api` names none of
@@ -128,6 +141,10 @@ try {
     if ($topHelp -match "(?m)^\s+env\s") {
         Invoke-Turnout "" @("env", "set", "API_URL=https://api.staging.example.com", "--app", "web", "--server", "staging")
         Invoke-Turnout "fixture-variable" @("env", "set", "SESSION_SECRET", "--app", "web", "--server", "staging")
+        # One that stays in sefy: the file carries its place (v1.11+).
+        if ((Help @("env", "set")) -match "--from") {
+            Invoke-Turnout "" @("env", "set", "SMTP_PASSWORD", "--app", "web", "--server", "staging", "--from", "sefy:web staging#smtp")
+        }
     }
 
     $file = Join-Path $sandbox "export.json"
