@@ -371,7 +371,7 @@ mod tests {
                 record.before.as_ref().is_some_and(|before| before.ok && before.output.contains("copied")),
                 "{record:?}"
             );
-            assert_eq!(site.beside(), [copy.clone()], "no archive was asked for, and none is there");
+            assert_eq!(site.beside(), [copy.as_str()], "no archive was asked for, and none is there");
 
             site.write_data("what people wrote under v2");
             site.go("v1", "ok", |shipment, _| shipment.data = Some(copy.clone())).unwrap();
