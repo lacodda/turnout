@@ -24,3 +24,11 @@ turnout exec staging -- df -h                  # on the server, in ~
 turnout exec web-prod -- docker compose ps
 turnout exec web-prod --dir /var/log -- tail -n 50 web.log
 ```
+
+:::caution[From Git Bash]
+Git Bash turns an argument that looks like a POSIX path into a path of this machine: `--dir /var/log` arrives as `C:/Program Files/Git/var/log`, and so does a path in the command. turnout recognizes both and runs nothing. `MSYS_NO_PATHCONV=1` in front of the command stops it; so does `--dir //var/log`, and the command as one quoted string:
+
+```bash
+turnout exec web-prod --dir //var/log -- 'tail -n 50 /var/log/web.log'
+```
+:::

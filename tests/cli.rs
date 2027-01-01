@@ -1348,6 +1348,23 @@ fn exec_resolves_the_host_before_dialing_and_needs_a_credential() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(format!("[deploy@127.0.0.1:{dead}] /var/www/myapp$ ls")));
+    // What Git Bash makes of `--dir /srv/app` is refused before the dial, as
+    // `path add` refuses it; the doubled slash is the way through.
+    turnout_secrets(dir.path())
+        .args(["exec", "myapp-box", "--dir", "C:/Program Files/Git/srv/app", "--", "ls"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Git Bash rewrote '/srv/app'").and(predicate::str::contains("cannot reach").not()));
+    turnout_secrets(dir.path())
+        .args(["exec", "myapp-box", "--dir", "//srv/app", "--", "ls"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(format!("[deploy@127.0.0.1:{dead}] /srv/app$ ls")));
+    turnout_secrets(dir.path())
+        .args(["copy", ".", "myapp-box:C:/Program Files/Git/srv/app"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Git Bash rewrote '/srv/app'"));
     // The command is required.
     turnout(dir.path()).args(["exec", "box"]).assert().failure();
 }

@@ -96,7 +96,10 @@ pub fn run(from: PathBuf, to: String, credential: Option<String>, diff_only: boo
 fn folder(host: &Host, name: &str, dir: &str) -> Result<String> {
     let absolute = dir.starts_with(['/', '\\']) || dir.as_bytes().get(1) == Some(&b':');
     match (&host.dir, dir) {
-        (_, _) if absolute => Ok(dir.to_string()),
+        (_, _) if absolute => {
+            crate::model::refuse_rewritten(dir)?;
+            Ok(crate::model::normalize_remote_path(dir))
+        }
         (Some(deploy), "") => Ok(deploy.clone()),
         (Some(deploy), relative) => Ok(remote::join_remote(deploy, relative)),
         (None, "") => bail!("name the folder on '{name}' after the colon - `{name}:/srv/app/inbox`"),

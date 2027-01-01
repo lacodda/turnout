@@ -79,10 +79,10 @@ There is one shape turnout still refuses, and it is worth knowing why. Git Bash 
 
 ```
 error: 'C:/Program Files/Git/var/www/myapp' looks like Git Bash rewrote
-'var/www/myapp' into a local path before turnout saw it.
+'/var/www/myapp' into a local path before turnout saw it.
 ```
 
-The ways out are in the message: prefix with `MSYS_NO_PATHCONV=1`, double the leading slash (`//var/www/myapp`), or use PowerShell. A genuine Windows path like `C:\inetpub\myapp` carries no such prefix and is taken at face value.
+The ways out are in the message: prefix with `MSYS_NO_PATHCONV=1`, double the leading slash (`//var/www/myapp`), or use PowerShell. A genuine Windows path like `C:\inetpub\myapp` carries no such prefix and is taken at face value, and one written with backslashes always is: Git Bash makes none.
 
 ## Archives
 

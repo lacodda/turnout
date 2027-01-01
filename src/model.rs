@@ -852,17 +852,37 @@ pub fn validate_remote_path(path: &str) -> Result<()> {
     if path.trim().is_empty() {
         bail!("remote path is empty: pass an absolute path on the server, e.g. /var/www/myapp");
     }
-    if let Some(original) = looks_rewritten_by_git_bash(path) {
-        bail!(
-            "'{path}' looks like Git Bash rewrote '{original}' into a local path before turnout saw it.\n\
-             Prefix the command with MSYS_NO_PATHCONV=1, double the leading slash (/{original}), or use PowerShell.\n\
-             If you really meant this directory on a Windows server, pass it with backslashes."
-        );
-    }
+    refuse_rewritten(path)?;
     if !is_absolute_remote(path) {
         bail!("remote path '{path}' must be absolute, e.g. /var/www/myapp or C:\\inetpub\\myapp");
     }
     refuse_filesystem_root(&normalize_remote_path(path))
+}
+
+/// Fail when a directory on a server is what Git Bash made of it, and say how
+/// to have it arrive as typed. For every place a path is typed: one kept in a
+/// catalog, and one for a single command.
+pub fn refuse_rewritten(path: &str) -> Result<()> {
+    if let Some(original) = looks_rewritten_by_git_bash(path) {
+        bail!(
+            "'{path}' looks like Git Bash rewrote '/{original}' into a local path before turnout saw it.\n\
+             Prefix the command with MSYS_NO_PATHCONV=1, double the leading slash (//{original}), or use PowerShell.\n\
+             If you really meant this directory on a Windows server, pass it with backslashes."
+        );
+    }
+    Ok(())
+}
+
+/// The first path Git Bash rewrote in the words of a command for a server:
+/// what it became, and what was typed. `ls /etc` arrives as `ls
+/// C:/Program Files/Git/etc`, and `--file=/etc/app` with the root in its
+/// middle.
+pub fn rewritten_in_command(words: &[String]) -> Option<(&str, String)> {
+    words.iter().find_map(|word| {
+        let drive = (0..word.len()).find(|at| word.is_char_boundary(*at) && looks_rewritten_by_git_bash(&word[*at..]).is_some())?;
+        let original = looks_rewritten_by_git_bash(&word[drive..])?;
+        Some((&word[drive..], format!("/{original}")))
+    })
 }
 
 /// Fail when `dir` is the root of a filesystem; see [`validate_remote_path`].
@@ -920,19 +940,17 @@ fn is_absolute_remote(path: &str) -> bool {
 /// The POSIX path a Git Bash rewrite started from, if this looks like one.
 ///
 /// The rewrite splices the MSYS installation root in front, so the giveaway is
-/// a drive-letter path containing a known Git-for-Windows prefix followed by
-/// what the user actually typed.
+/// a drive-letter path that begins with a known Git-for-Windows root, followed
+/// by what the user actually typed. It writes slashes and never backslashes:
+/// a path with those was meant.
 fn looks_rewritten_by_git_bash(path: &str) -> Option<&str> {
     if !has_drive_letter(path) {
         return None;
     }
-    let normalized = path.replace('\\', "/");
     // Only the prefixes MSYS actually uses; a server directory that merely
     // contains the word "git" is not a rewrite.
     const MSYS_ROOTS: [&str; 4] = ["/Program Files/Git/", "/Program Files (x86)/Git/", "/git/", "/msys64/"];
-    let rest_index = MSYS_ROOTS.iter().find_map(|root| normalized.find(root).map(|at| at + root.len()))?;
-    // Borrow from the original so the caller can quote it back verbatim.
-    Some(&path[rest_index..])
+    MSYS_ROOTS.iter().find_map(|root| path.find(root).map(|at| &path[at + root.len()..]))
 }
 
 /// `C:\dir` or `C:/dir` - a path anchored at a drive.
@@ -1402,10 +1420,37 @@ mod tests {
     fn a_git_bash_rewrite_is_caught_and_explained() {
         let mangled = validate_remote_path("C:/Program Files/Git/var/www/myapp").unwrap_err().to_string();
         assert!(mangled.contains("MSYS_NO_PATHCONV"), "the error must say how to get past it: {mangled}");
-        assert!(mangled.contains("var/www/myapp"), "it must name the path the user meant: {mangled}");
-
-        assert!(validate_remote_path("C:\\Program Files\\Git\\var\\www\\myapp").is_err(), "backslashes too");
+        assert!(mangled.contains("rewrote '/var/www/myapp'"), "it must name the path the user meant: {mangled}");
+        assert!(mangled.contains("(//var/www/myapp)"), "and how to type it: {mangled}");
+        // What the message says to do when the directory is the one meant.
+        assert!(validate_remote_path("C:\\Program Files\\Git\\var\\www\\myapp").is_ok());
         assert!(validate_remote_path("C:/msys64/var/www/myapp").is_err());
+    }
+
+    /// A command's words are rewritten one by one: a path of its own, and one
+    /// behind an option's `=`. A word Git Bash left alone is left alone here.
+    #[test]
+    fn a_rewrite_in_a_command_is_found() {
+        let found = |words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+            rewritten_in_command(&words).map(|(became, typed)| (became.to_string(), typed))
+        };
+        assert_eq!(
+            found(&["cat", "C:/Program Files/Git/etc/hosts"]),
+            Some(("C:/Program Files/Git/etc/hosts".into(), "/etc/hosts".into()))
+        );
+        assert_eq!(
+            found(&["app", "--config=C:/Program Files/Git/etc/app.toml"]),
+            Some(("C:/Program Files/Git/etc/app.toml".into(), "/etc/app.toml".into()))
+        );
+        assert_eq!(found(&["ls", "C:/Program Files/Git/"]).map(|(_, typed)| typed), Some("/".into()));
+        for fine in [
+            &["cat /etc/hosts"][..],
+            &["ls", "//etc"],
+            &["echo", "C:\\Program Files\\Git\\bin", "\u{43f}\u{443}\u{442}\u{44c}"],
+        ] {
+            assert_eq!(found(fine), None, "{fine:?}");
+        }
     }
 
     /// The rewrite check keys on the MSYS root, so a Windows directory that
