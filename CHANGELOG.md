@@ -7,6 +7,27 @@ a version cannot be published below the latest one without making `cargo
 install` and the changelog disagree about what is current. Nothing was withdrawn
 and nothing is missing - the number is simply unused.
 
+## [1.11.0] - 2027-01-01
+
+### Bug Fixes
+- Record a deploy that writes no file before its restart
+- Recognise a path Git Bash rewrote, in --dir and the command
+- Say which build the data was left by, and how to get it back
+- Say what went wrong before what it left on the stand
+- Leave the time out for a deploy nobody saw the end of
+
+### Documentation
+- Name the stand's data, restart and sefy on the front pages
+
+### Features
+- Copy a stand's data before a deploy writes
+- Run a stand's restart again without sending a build
+- Let a variable stay in sefy and keep only its place
+
+### Testing
+- Do not take an earlier pass's files for this run's
+- Compare the listing without cloning a name
+
 ## [1.10.0] - 2026-12-31
 
 ### Bug Fixes
